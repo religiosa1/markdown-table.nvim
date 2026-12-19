@@ -98,7 +98,7 @@ function M.resolve_direction(lines, direction)
 	if direction == nil or direction == "auto" then
 		return M.is_markdown(lines) and "to_tsv" or "to_markdown"
 	end
-	return direction
+	return direction --[[@as "to_tsv" | "to_markdown"]]
 end
 
 ---@class ConvertOpts

@@ -100,11 +100,6 @@ end
 --- "body" - every line is body, a blank header and a separator are prepended.
 ---@alias MissingSeparatorMode "header" | "body"
 
---- @param cell string?
---- @return boolean
-local function is_separator_cell(cell)
-	return cell ~= nil and cell:match("^%s*:?%-+:?%s*$") ~= nil
-end
 
 --- Add a header separator to pasted columns lacking one (e.g. copied from a doc),
 --- so the table's separator row doesn't overwrite a real cell.
@@ -114,7 +109,7 @@ end
 function M.add_missing_separator(columns, mode)
 	local has_separator = #columns > 0
 		and vim.iter(columns):all(function(col)
-			return is_separator_cell(col[2])
+			return col[2] ~= nil and TableParser.is_separator_cell(col[2])
 		end)
 	if has_separator then
 		return columns

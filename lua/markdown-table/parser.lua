@@ -56,33 +56,79 @@ end
 -- This is literally the same thing, but just keeping it here for semantic difference
 --
 --- Rebuild a bordered row from a full `split_row` list (outer extras + inner columns).
---- @param cells string[] cells, as split_row returns it - with left and right extras
---- @return string
+--- @type fun(cells: string[]): string cells as split_row returns them, with left and right extras
 M.join_row = M.join_inner
 
---- Align one column (column-major, header first): trim every cell and pad it to the
---- column's display width; row 2 becomes the header separator. The single place that
---- decides cell width, so created, converted and inserted columns line up the same way.
+--- A header separator cell, e.g. ` :--: `
+--- @param cell string
+--- @return boolean
+function M.is_separator_cell(cell)
+	return cell:match("^%s*:?%-+:?%s*$") ~= nil
+end
+
+---@alias ColumnAlign "left" | "center" | "right" | false
+
+--- Alignment from a separator cell's `:` markers; false for a non-separator cell
+--- @param cell string?
+--- @return ColumnAlign
+function M.parse_align(cell)
+	if cell == nil or not M.is_separator_cell(cell) then
+		return false
+	end
+	cell = vim.trim(cell)
+	local left, right = cell:sub(1, 1) == ":", cell:sub(-1) == ":"
+	if left and right then
+		return "center"
+	end
+	return right and "right" or left and "left" or false
+end
+
+--- @param width integer at least 3
+--- @param align ColumnAlign
+--- @return string
+local function separator_cell(width, align)
+	if align == "center" then
+		return ":" .. string.rep("-", width - 2) .. ":"
+	elseif align == "right" then
+		return string.rep("-", width - 1) .. ":"
+	elseif align == "left" then
+		return ":" .. string.rep("-", width - 1)
+	end
+	return string.rep("-", width)
+end
+
+--- Align one column (column-major, header first), matching prettier's layout: trim every
+--- cell and pad it to the column's display width (min 3, center pads left-floor); row 2
+--- becomes the header separator. The single place that decides cell width and padding.
 --- @param cells string[]
+--- @param align? ColumnAlign defaults to the markers of the separator cell (row 2)
 --- @return string[] cells as `" content "`, ready for join_row
-function M.align_column(cells)
+--- @return integer[] lefts left padding of each cell's content, past the leading space
+function M.align_column(cells, align)
+	if align == nil then
+		align = M.parse_align(cells[2])
+	end
 	local width = 3 -- a separator needs at least 3 dashes
-	local trimmed = {}
+	local trimmed, widths = {}, {}
 	for r, cell in ipairs(cells) do
 		trimmed[r] = vim.trim(cell)
 		if r ~= 2 then
-			width = math.max(width, vim.fn.strdisplaywidth(trimmed[r]))
+			widths[r] = vim.fn.strdisplaywidth(trimmed[r])
+			width = math.max(width, widths[r])
 		end
 	end
-	local out = {}
+	local out, lefts = {}, {}
 	for r, cell in ipairs(trimmed) do
 		if r == 2 then
-			out[r] = " " .. string.rep("-", width) .. " "
+			out[r], lefts[r] = " " .. separator_cell(width, align) .. " ", 0
 		else
-			out[r] = " " .. cell .. string.rep(" ", width - vim.fn.strdisplaywidth(cell)) .. " "
+			local gap = width - widths[r]
+			local left = align == "right" and gap or align == "center" and math.floor(gap / 2) or 0
+			out[r] = " " .. string.rep(" ", left) .. cell .. string.rep(" ", gap - left) .. " "
+			lefts[r] = left
 		end
 	end
-	return out
+	return out, lefts
 end
 
 --- Bordered table lines from column-major cells of equal height.

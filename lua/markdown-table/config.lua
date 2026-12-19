@@ -1,3 +1,5 @@
+local Sort = require("markdown-table.sort")
+
 local M = {}
 
 ---@class CreateTableConfig options of table creation
@@ -18,11 +20,28 @@ local M = {}
 ---@class PasteConfig
 ---@field missing_separator? MissingSeparatorMode pasted content without a header separator: first line is the "header", or it's all "body"
 
+---@class AlignConfig
+---@field on_edit? boolean realign the whole table after column paste/delete; false only touches the edited column
+---@field on_insert_leave? boolean realign the table under the cursor on InsertLeave in markdown buffers
+
+---@class MoveRowConfig
+---@field header? HeaderMoveMode "swap": the header and the first body row trade places; "fixed": the header doesn't move
+
+---@class SortMethod
+---@field key? string|false key in the sort prompt; uppercase reverses. false hides it from the prompt
+---@field get fun(text: string): any sort key of a trimmed cell; keys of one method must be comparable with `<`
+
+---@class SortConfig
+---@field methods? table<string, SortMethod|false> by name, as `sort({ method = name })` takes it. false removes a built-in
+
 ---@class MarkdownTablePluginConfig
 ---@field new_table? CreateTableConfig
 ---@field new_column? CreateColumnConfig
 ---@field paste? PasteConfig
 ---@field yank? YankConfig
+---@field align? AlignConfig
+---@field move_row? MoveRowConfig
+---@field sort? SortConfig
 
 ---@type MarkdownTablePluginConfig
 M.defaults = {
@@ -38,6 +57,20 @@ M.defaults = {
 	},
 	paste = {
 		missing_separator = "header",
+	},
+	align = {
+		on_edit = true,
+		on_insert_leave = false,
+	},
+	move_row = {
+		header = "swap",
+	},
+	sort = {
+		methods = {
+			alpha = { key = "a", get = Sort.alpha },
+			numeric = { key = "n", get = Sort.numeric },
+			time = { key = "t", get = Sort.time },
+		},
 	},
 	yank = {
 		message = function(info)

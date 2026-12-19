@@ -1,5 +1,6 @@
 local EditTable = require("markdown-table.edit-table")
 local TableParser = require("markdown-table.parser")
+local Ops = require("markdown-table.ops")
 
 local M = {}
 
@@ -71,6 +72,17 @@ function M.paste_column(args)
 		columns = columns,
 		config = require("markdown-table.config").options.new_column,
 	})
+	if not require("markdown-table.config").options.align.on_edit then
+		return
+	end
+	local ninserted = columns and #columns > 0 and #columns or 1
+	EditTable.apply(table_pos.line_start, table_pos.line_end, function(model, cur)
+		if not cur then
+			return true
+		end
+		local idx = math.max(1, math.min(model.ncols - ninserted + 1, column_idx))
+		return { row = cur.row, col = idx, offset = 0 }
+	end)
 end
 
 ---@class DeleteColumnArgs
@@ -111,6 +123,12 @@ function M.delete_column(args)
 	if args.to_reg then
 		require("markdown-table.registers").cols_to_reg(deleted, args.to_reg)
 	end
+	if require("markdown-table.config").options.align.on_edit then
+		local first_deleted = math.min(current_column, end_column or current_column)
+		EditTable.apply(table_pos.line_start, table_pos.line_end, function(_, cur)
+			return cur and { row = cur.row, col = first_deleted, offset = 0 } or true
+		end)
+	end
 end
 
 ---@class YankConvertedArgs: ConvertOpts
@@ -144,7 +162,9 @@ local function get_convert_range()
 end
 
 ---Leave visual mode and read the lines to convert (see get_convert_range)
----@return string[]?, integer?, integer? lines, 1-based start and end lines
+---@return string[]? lines
+---@return integer? first 1-based
+---@return integer? last 1-based, inclusive
 local function read_convert_lines()
 	local first, last = get_convert_range()
 	exit_visual()
@@ -209,10 +229,225 @@ function M.yank_converted(args)
 	end
 end
 
+---Run a model transform on the table under the cursor
+---@param transform TableTransform
+---@param allow_headerless? boolean act on `|` lines with no separator row, which are
+---only a table to next_cell's header completion and plain text to everything else
+---@return boolean # false when not in a table or there was nothing to do
+local function on_table_at_cursor(transform, allow_headerless)
+	local first, last = EditTable.table_range_at(vim.api.nvim_win_get_cursor(0)[1])
+	if not first or not last then
+		return false
+	end
+	return EditTable.apply(first, last, function(model, ...)
+		if not model.has_separator and not allow_headerless then
+			return nil
+		end
+		return transform(model, ...)
+	end)
+end
+
+---@class InTableArgs
+---@field headerless? boolean also true on `|` lines with no separator row, which only
+---next_cell acts on (completing them into a table)
+
+---Whether the cursor is in a table outside a code or HTML block. Changes nothing, so
+---it's safe in expression mappings, e.g. as a mini.keymap step condition.
+---@param args? InTableArgs
+---@return boolean
+function M.in_table(args)
+	local first, last = EditTable.table_range_at(vim.api.nvim_win_get_cursor(0)[1])
+	if not first or not last then
+		return false
+	end
+	if args and args.headerless then
+		return true
+	end
+	local model = require("markdown-table.model").parse(vim.api.nvim_buf_get_lines(0, first - 1, last, false))
+	return model ~= nil and model.has_separator
+end
+
+---Normalize and align the table under the cursor (org's `C-c C-c` / Doom's `\ba`).
+---Every function below returns false when it didn't act (not in a table, at an edge),
+---so a key mapped to it can fall back to its usual action.
+---@return boolean
+function M.align()
+	return on_table_at_cursor(function(_, cur)
+		return cur
+	end)
+end
+
+---Align and go to the next cell, appending a row past the last one. On a header with
+---no separator (`| A | B`), or a partial separator (`|-`), completes it into a table.
+---@return boolean
+function M.next_cell()
+	return on_table_at_cursor(Ops.next_cell, true)
+end
+
+---Align and go to the same column in the next row, adding a blank row past the end or
+---below the header. Completes a header with no separator into a table, like next_cell.
+---@return boolean
+function M.next_row()
+	return on_table_at_cursor(Ops.next_row, true)
+end
+
+---Align and go to the previous cell, skipping the separator
+---@return boolean
+function M.prev_cell()
+	return on_table_at_cursor(Ops.prev_cell)
+end
+
+---@class InsertRowArgs
+---@field position? "before" | "after" default "after"
+---@field insert? boolean start insert mode in the new row, for `o`/`O` mappings
+
+---Insert a blank row and put the cursor in its first cell
+---@param args? InsertRowArgs
+---@return boolean
+function M.insert_row(args)
+	args = args or {}
+	local acted = on_table_at_cursor(function(model, cur)
+		return Ops.insert_row(model, cur, args.position)
+	end)
+	if acted and args.insert then
+		vim.cmd.startinsert()
+	end
+	return acted
+end
+
+---Swap the cursor row with the one above/below (org's `M-up`/`M-down`).
+---The header moves too unless `move_row.header` is "fixed".
+---@param direction "up" | "down"
+---@return boolean
+function M.move_row(direction)
+	local header_mode = require("markdown-table.config").options.move_row.header
+	return on_table_at_cursor(function(model, cur)
+		return Ops.move_row(model, cur, direction, header_mode)
+	end)
+end
+
+---Swap the cursor column with the one left/right of it (org's `M-left`/`M-right`)
+---@param direction "left" | "right"
+---@return boolean
+function M.move_column(direction)
+	return on_table_at_cursor(function(model, cur)
+		return Ops.move_column(model, cur, direction)
+	end)
+end
+
+---Swap the cursor cell with its neighbour (org's `S-arrows`)
+---@param direction Direction
+---@return boolean
+function M.move_cell(direction)
+	return on_table_at_cursor(function(model, cur)
+		return Ops.move_cell(model, cur, direction)
+	end)
+end
+
+---Empty the cell under the cursor, or every cell in the visual selection (org's
+---blank-field). Nothing goes to a register.
+---@return boolean
+function M.blank_cell()
+	local cursors = EditTable.get_start_stop_cursors_pos()
+	local linewise = vim.fn.mode() == "V"
+	exit_visual()
+	return on_table_at_cursor(function(model, cur, locate)
+		local other_end = cursors.other_end and locate(cursors.other_end[2], cursors.other_end[3] - 1)
+		if other_end and linewise then
+			cur.col = 1
+			other_end.col = model.ncols
+		end
+		return Ops.blank_cells(model, cur, other_end)
+	end)
+end
+
+---One-key sort method prompt, like org's: the method's key, uppercase to reverse
+---@param methods table<string, SortMethod|false>
+---@return string?, boolean? method name and reverse
+local function prompt_sort_method(methods)
+	local by_key, hints = {}, {}
+	for name, method in pairs(methods) do
+		if method and method.key then
+			by_key[method.key] = name
+			hints[#hints + 1] = string.format("[%s]%s", method.key, name)
+		end
+	end
+	table.sort(hints)
+	vim.api.nvim_echo({ { "Sort " .. table.concat(hints, " ") .. ", uppercase reverses: " } }, false, {})
+	local ok, char = pcall(vim.fn.getcharstr)
+	vim.api.nvim_echo({ { "" } }, false, {})
+	if not ok then
+		return nil
+	end
+	if by_key[char] then
+		return by_key[char], false
+	end
+	if by_key[char:lower()] then
+		return by_key[char:lower()], true
+	end
+	return nil
+end
+
+---@class TableSortArgs
+---@field method? string a `sort.methods` name; prompts for one when omitted
+---@field reverse? boolean
+
+---Sort the body rows by the cursor column (org's `C-c ^`), only the selected rows in visual mode
+---@param args? TableSortArgs
+---@return boolean
+function M.sort(args)
+	args = args or {}
+	local cursors = EditTable.get_start_stop_cursors_pos()
+	exit_visual()
+	local methods = require("markdown-table.config").options.sort.methods --[[@as table<string, SortMethod|false>]]
+	local name, reverse = args.method, args.reverse
+	-- check before prompting, so a key mapped with a fallback doesn't eat a keypress
+	if not M.in_table() then
+		return false
+	end
+	if not name then
+		name, reverse = prompt_sort_method(methods)
+		if not name then
+			return false
+		end
+	end
+	local method = methods[name]
+	if not method then
+		vim.notify("Unknown sort method: " .. name, vim.log.levels.WARN)
+		return false
+	end
+	return on_table_at_cursor(function(model, cur, locate)
+		local first_row, last_row
+		if cursors.other_end then
+			local other_row = locate(cursors.other_end[2], 0).row
+			first_row, last_row = math.min(cur.row, other_row), math.max(cur.row, other_row)
+		end
+		return Ops.sort(model, cur, {
+			get = method.get,
+			reverse = reverse,
+			first_row = first_row,
+			last_row = last_row,
+		})
+	end)
+end
+
 ---MarkdownTable plugin initializer
 ---@param opts? MarkdownTablePluginConfig
 function M.setup(opts)
-	require("markdown-table.config").setup(opts)
+	local Config = require("markdown-table.config")
+	Config.setup(opts)
+	local group = vim.api.nvim_create_augroup("markdown-table-align", { clear = true })
+	if Config.options.align.on_insert_leave then
+		vim.api.nvim_create_autocmd("InsertLeave", {
+			group = group,
+			-- markdown only: a line starting with `|` is a table there, not e.g. a Haskell guard
+			callback = function(ev)
+				if vim.bo[ev.buf].filetype == "markdown" then
+					M.align()
+				end
+			end,
+		})
+	end
 end
 
 return M

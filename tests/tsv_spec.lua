@@ -85,7 +85,7 @@ describe("convert_table / yank_converted", function()
 
 	it("notifies with the configured message", function()
 		local notify, messages = vim.notify, {}
-		vim.notify = function(msg)
+		vim.notify = function(msg, _)
 			table.insert(messages, msg)
 		end
 		MdTable.yank_converted({ to_reg = "z" })

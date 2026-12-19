@@ -253,6 +253,84 @@ function M.delete_column(opts)
 	return deleted
 end
 
+--- Whether a line is inside a markdown code or HTML block, where `|` lines aren't tables;
+--- false without the markdown parser
+--- @param lnum integer 1-based
+--- @return boolean
+function M.in_non_table_block(lnum)
+	local ok, parser = pcall(vim.treesitter.get_parser, 0, "markdown")
+	if not ok or parser == nil then
+		return false
+	end
+	parser:parse()
+	local node = parser:named_node_for_range({ lnum - 1, 0, lnum - 1, 0 }, { ignore_injections = true })
+	while node do
+		local type = node:type()
+		if type == "fenced_code_block" or type == "indented_code_block" or type == "html_block" then
+			return true
+		end
+		node = node:parent()
+	end
+	return false
+end
+
+--- Contiguous table-row lines around `lnum`. Line based rather than treesitter, as a
+--- header with no separator yet isn't a pipe_table, but next_cell has to turn it into one.
+--- @param lnum integer 1-based
+--- @return integer? first 1-based
+--- @return integer? last 1-based, inclusive
+function M.table_range_at(lnum)
+	if not TableParser.is_table_row(read_buffer_line(0, lnum)) or M.in_non_table_block(lnum) then
+		return nil
+	end
+	return M.grow_range(lnum, lnum, TableParser.is_table_row)
+end
+
+---Locates a buffer position (clamped into the table) as a model cell
+---@alias LocateFn fun(lnum: integer, byte_col: integer): TableCursor
+
+---Model transform: returns the new cursor cell, `true` to keep the cursor where it is,
+---or nil when there's nothing to do. `cur` is nil if the cursor is outside the table.
+---@alias TableTransform fun(model: TableModel, cur: TableCursor?, locate: LocateFn): TableCursor|true|nil
+
+--- Parse the table at lines `first..last`, transform it, write it back aligned and
+--- move the cursor. The buffer is only written when the text changes.
+--- @param first integer 1-based
+--- @param last integer 1-based, inclusive
+--- @param transform TableTransform
+--- @return boolean false when there's no table or the transform had nothing to do
+function M.apply(first, last, transform)
+	local Model = require("markdown-table.model")
+	local lines = vim.api.nvim_buf_get_lines(0, first - 1, last, false)
+	local model = Model.parse(lines)
+	if not model then
+		return false
+	end
+	local function locate(lnum, byte_col)
+		lnum = math.max(first, math.min(last, lnum))
+		return Model.locate(model, lines, lnum - first + 1, byte_col)
+	end
+	local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+	local cur = (row >= first and row <= last) and locate(row, col) or nil
+
+	local target = transform(model, cur, locate)
+	if target == nil then
+		return false
+	end
+	local out, starts = Model.render(model)
+	if not vim.deep_equal(out, lines) then
+		vim.api.nvim_buf_set_lines(0, first - 1, last, false, out)
+	end
+	if type(target) == "table" then
+		local line = Model.row_to_line(target.row)
+		local target_col = math.max(1, math.min(model.ncols, target.col))
+		local content = target.row > 0 and model.rows[target.row][target_col] or ""
+		local offset = math.min(target.offset, #content)
+		vim.api.nvim_win_set_cursor(0, { first + line - 1, starts[line][target_col] + offset })
+	end
+	return true
+end
+
 --- check if provided position is inside table position
 --- @param pos CursorPosition
 --- @param table_pos TablePosition
