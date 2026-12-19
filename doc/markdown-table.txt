@@ -1,5 +1,5 @@
 *markdown-table.txt*
-                          For Neovim >= 0.10.0    Last change: 2026 October 20
+                         For Neovim >= 0.10.0    Last change: 2026 December 19
 
 ==============================================================================
 Table of Contents                           *markdown-table-table-of-contents*
@@ -17,6 +17,12 @@ Neovim plugin for some actions for editing markdown tables.
 
 It provides actions to:
 
+- Align and normalize a table, keeping `:---:` alignment markers (output matches
+    prettier’s, so a formatter run afterwards changes nothing)
+- Org-table style editing, modelled on Emacs’ org-mode: next/previous cell with
+    `<Tab>`/`<S-Tab>` and next row with `<CR>` (adding rows, completing a header into
+    a table), insert rows,
+    move rows, columns and cells around, blank cells, sort by a column
 - Delete columns, optionally cutting them into a register
 - Paste columns from a register (auto-expanded to the target table’s size)
 - Add blank columns
@@ -36,10 +42,10 @@ features of that plugin, and want to avoid potential interactions with other
 rendering and editing plugins, hence this.
 
 
-WHY NO ADD/DELETE ROWS?
+WHY NO DELETE ROW?
 
-Because it’s basically just add or delete a line and a bunch of `|` inside, I
-don’t see it’s worth it. Just do `dd`/`o`/`O`.
+Because it’s just `dd`. Inserting a row has `insert_row`, as it also aligns
+the table and puts the cursor into the new row’s first cell.
 
 
 HOW IT WORKS?                    *markdown-table-markdown-table-how-it-works?*
@@ -139,7 +145,148 @@ For scripting, `convert_lines(lines, { direction = ..., skip_header = ... })`
 returns the converted lines.
 
 
+ORG-TABLE STYLE EDITING ~
+
+These actions follow Emacs’ org-table, with org’s hlines being markdown’s
+header separator. Each one returns `true` if it acted, and `false` when it
+didn’t (cursor not in a table, or nothing to do, like moving the last column
+right), so a key can fall back to its usual action. None of them touch
+registers. Every edit is a single undo step and realigns the table, keeping the
+cursor in its cell.
+
+  ------------------------------------------------------------------------------------------------
+  Function                           Org equivalent          Does
+  ---------------------------------- ----------------------- -------------------------------------
+  align()                            org-table-align         Normalize (pad short rows, fix
+                                                             missing pipes) and align
+
+  next_cell()                        <Tab>                   Next cell; past the last one appends
+                                                             a row
+
+  prev_cell()                        <S-Tab>                 Previous cell, skipping the separator
+
+  next_row()                         <CR>                    Same column, next row; adds a row
+                                                             past the end or below header
+
+  insert_row({ position, insert })   org-table-insert-row    Blank row "before"/"after" (default);
+                                                             insert enters insert
+
+  move_row("up" \| "down")           M-up / M-down           Swap the row with its neighbour
+
+  move_column("left" \| "right")     M-left / M-right        Swap the column with its neighbour,
+                                                             alignment marker included
+
+  move_cell("up" \| "down" \| ...)   S-arrows                Swap the cell with its neighbour,
+                                                             across the separator too
+
+  blank_cell()                       org-table-blank-field   Empty the cell, or every cell of a
+                                                             visual selection
+
+  sort({ method, reverse })          org-table-sort-lines    Sort body rows by the cursor column;
+                                                             the selected rows in visual
+
+  in_table({ headerless })                                   Whether the cursor is in a table;
+                                                             changes nothing
+  ------------------------------------------------------------------------------------------------
+`next_cell` and `next_row` also complete a table: on a header with no separator
+yet (`| Col A | Col B`) or on a partial separator (`|-`) it adds the separator
+and a blank row, and moves into it.
+
+Every other action ignores `|` lines with no separator row, and `in_table()`
+returns false on them. `in_table({ headerless = true })` returns true there
+too, for checking before `next_cell` and `next_row`.
+
+`move_row` lets the header and the first body row trade places, promoting a row
+to the header. Set `move_row.header = "fixed"` to keep the header where it is.
+
+Without a `method`, `sort` prompts for one key like org does: `a`lpha
+(case-insensitive), `n`umeric (non-numbers count as 0), `t`ime (ISO dates with
+an optional time, or `H:MM[:SS]` durations), uppercase to sort in reverse.
+Sorting is stable. Add your own methods in `sort.methods`:
+
+>lua
+    require("markdown-table").setup {
+      sort = {
+        methods = {
+          -- key: the prompt key (false hides it); get: the sort key of a trimmed cell
+          length = { key = "l", get = function(text) return vim.fn.strdisplaywidth(text) end },
+          time = false, -- removes a built-in
+        },
+      },
+    }
+    -- or directly: require("markdown-table").sort { method = "length", reverse = true }
+<
+
+The table is realigned on each of these actions, and after `paste_column` and
+`delete_column` (`align.on_edit = false` brings back realigning only the edited
+column). Typing in a cell doesn’t realign; `align.on_insert_leave = true`
+does that on leaving insert mode, in markdown buffers.
+
+
+KEYMAPS
+
+No keys are mapped by default. With plain `vim.keymap.set`, falling back to the
+key’s own action outside a table (the `"in"` flags run the fallback before
+any typeahead, without remapping):
+
+>lua
+    local mt = require("markdown-table")
+    local function with_fallback(action, key)
+      return function()
+        if not action() then
+          vim.api.nvim_feedkeys(vim.keycode(key), "in", false)
+        end
+      end
+    end
+
+    vim.keymap.set({ "n", "i" }, "<Tab>", with_fallback(mt.next_cell, "<Tab>"))
+    vim.keymap.set({ "n", "i" }, "<S-Tab>", with_fallback(mt.prev_cell, "<S-Tab>"))
+    vim.keymap.set("i", "<CR>", with_fallback(mt.next_row, "<CR>"))
+    vim.keymap.set("n", "o", with_fallback(function() return mt.insert_row { insert = true } end, "o"))
+    vim.keymap.set("n", "O", with_fallback(function()
+      return mt.insert_row { position = "before", insert = true }
+    end, "O"))
+
+    vim.keymap.set("n", "<localleader>ba", mt.align, { desc = "Align table" })
+    vim.keymap.set({ "n", "x" }, "<localleader>bb", mt.blank_cell, { desc = "Blank table cell" })
+    vim.keymap.set({ "n", "x" }, "<localleader>bs", mt.sort, { desc = "Sort table" })
+    for key, dir in pairs { j = "down", k = "up" } do
+      vim.keymap.set("n", "<M-" .. key .. ">", function() mt.move_row(dir) end)
+    end
+    for key, dir in pairs { h = "left", l = "right" } do
+      vim.keymap.set("n", "<M-" .. key .. ">", function() mt.move_column(dir) end)
+    end
+    for key, dir in pairs { Left = "left", Down = "down", Up = "up", Right = "right" } do
+      vim.keymap.set("n", "<S-" .. key .. ">", function() mt.move_cell(dir) end)
+    end
+<
+
+To share `<Tab>` with completion, snippets and the like, use mini.keymap
+<https://github.com/nvim-mini/mini.keymap>’s multi-step mappings. Its
+conditions run in an expression mapping, where text can’t be changed, so use
+`in_table` as the condition and return the action to run it afterwards:
+
+>lua
+    local mt = require("markdown-table")
+    local function table_step(action, opts)
+      return {
+        condition = function() return mt.in_table(opts) end,
+        action = function() return action end,
+      }
+    end
+
+    local map_multistep = require("mini.keymap").map_multistep
+    -- headerless: <Tab> on `| Col A | Col B` completes it into a table
+    map_multistep({ "n", "i" }, "<Tab>", { "pmenu_next", table_step(mt.next_cell, { headerless = true }) })
+    map_multistep({ "n", "i" }, "<S-Tab>", { "pmenu_prev", table_step(mt.prev_cell) })
+    map_multistep("i", "<CR>", { "pmenu_accept", table_step(mt.next_row, { headerless = true }) })
+<
+
+
 INSTALLATION                      *markdown-table-markdown-table-installation*
+
+No emacs-style keybindings supplied in theses examples. It’s up to you if you
+want to use them, or if you want to map the those actions to somthing else.
 
 
 LAZY: ~
@@ -339,6 +486,27 @@ All configuration values are optional and provided here only for the reference
         -- "header" (first line is the header) or
         -- "body" (blank header, all lines go into the body)
             missing_separator = "header",
+        },
+        align = {
+            -- realign the whole table after paste_column/delete_column;
+            -- false only touches the edited column
+            on_edit = true,
+            -- realign the table under the cursor on InsertLeave, markdown buffers only
+            on_insert_leave = false,
+        },
+        move_row = {
+            -- "swap": the header and the first body row trade places;
+            -- "fixed": the header doesn't move
+            header = "swap",
+        },
+        sort = {
+            -- by name, as sort({ method = name }) takes it; key is the prompt key
+            -- (uppercase reverses), get returns a cell's sort key. false removes one
+            methods = {
+                alpha = { key = "a", get = require("markdown-table.sort").alpha },
+                numeric = { key = "n", get = require("markdown-table.sort").numeric },
+                time = { key = "t", get = require("markdown-table.sort").time },
+            },
         },
         yank = {
             -- notification after yank_converted; return nil to skip it.
