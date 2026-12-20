@@ -133,12 +133,22 @@ function M.move_column(model, cur, direction)
 	return moved(cur, cur.row, target)
 end
 
----Swap the cursor cell with its neighbour; up/down crosses the separator, like org
+---Cell carried across several move_cell calls. move_cell fills it in: pass the same
+---table to every move of one carry.
+---@class CellCarry
+---@field origin? TableCursor where the carried cell started
+---@field at? TableCursor where it is now
+
+---Swap the cursor cell with its neighbour; up/down crosses the separator, like org.
+---With `carry`, the carried cell is swapped with the target and the previous swap is put
+---back, so a series of moves swaps just two cells rather than shifting every cell on the
+---path. If the cursor isn't on the carried cell any more, the carry restarts from it.
 ---@param model TableModel
 ---@param cur TableCursor
 ---@param direction Direction
+---@param carry? CellCarry
 ---@return TableCursor?
-function M.move_cell(model, cur, direction)
+function M.move_cell(model, cur, direction, carry)
 	if cur.row == 0 then
 		return nil
 	end
@@ -148,7 +158,30 @@ function M.move_cell(model, cur, direction)
 		return nil
 	end
 	local rows = model.rows
-	rows[cur.row][cur.col], rows[row][col] = rows[row][col], rows[cur.row][cur.col]
+	local function swap(a, b)
+		rows[a.row][a.col], rows[b.row][b.col] = rows[b.row][b.col], rows[a.row][a.col]
+	end
+	local target = cell(row, col)
+	local origin = carry and carry.origin
+	local at = carry and carry.at
+	local continues = origin
+		and at
+		and at.row == cur.row
+		and at.col == cur.col
+		and origin.row >= 1
+		and origin.row <= #rows
+		and origin.col >= 1
+		and origin.col <= model.ncols
+	if continues then
+		swap(origin, cur) -- put back the previous swap
+		swap(origin, target)
+	else
+		swap(cur, target)
+	end
+	if carry then
+		carry.origin = continues and origin or cell(cur.row, cur.col)
+		carry.at = target
+	end
 	return moved(cur, row, col)
 end
 

@@ -150,6 +150,52 @@ describe("next_row", function()
 		set_buf({ "text" }, 1, 0)
 		assert.is_false(MT.next_row())
 	end)
+
+	it("returns false past the last pipe or before the first on the last row, like org's RET", function()
+		vim.wo.virtualedit = "onemore" -- lets the cursor sit at the end, like insert mode `A`
+		set_buf(tbl, 4, #tbl[4])
+		assert.is_false(MT.next_row())
+		assert.is_false(MT.in_table({ next_row = true }))
+		assert.is_true(MT.in_table())
+		vim.wo.virtualedit = ""
+		local trailing = { "| a | b |", "| - | - |", "| x | y |  " }
+		set_buf(trailing, 3, 9)
+		assert.is_false(MT.next_row())
+		assert.same(trailing, get_buf())
+		local indented = { "  | a | b |", "  | - | - |", "  | x | y |" }
+		set_buf(indented, 3, 0)
+		assert.is_false(MT.next_row())
+		assert.same(indented, get_buf())
+	end)
+
+	it("still acts past the last pipe of the separator or a middle row", function()
+		vim.wo.virtualedit = "onemore"
+		set_buf(tbl, 2, #tbl[2])
+		assert.is_true(MT.in_table({ next_row = true }))
+		assert.is_true(MT.next_row())
+		assert.same({ 3, 8 }, cursor())
+		set_buf(tbl, 3, #tbl[3])
+		assert.is_true(MT.next_row())
+		assert.same(4, cursor()[1])
+		vim.wo.virtualedit = ""
+	end)
+
+	it("acts in normal mode with the cursor on the leading pipe", function()
+		set_buf(tbl, 4, 0)
+		assert.is_true(MT.next_row())
+		assert.same(5, #get_buf())
+	end)
+
+	it("completes a header with a trailing pipe, with the cursor past it", function()
+		vim.wo.virtualedit = "onemore"
+		local header = "| Col A | Col B |"
+		set_buf({ header }, 1, #header)
+		assert.is_true(MT.in_table({ headerless = true, next_row = true }))
+		assert.is_true(MT.next_row())
+		vim.wo.virtualedit = ""
+		assert.same({ "| Col A | Col B |", "| ----- | ----- |", "|       |       |" }, get_buf())
+		assert.same(3, cursor()[1])
+	end)
 end)
 
 describe("insert_row", function()
@@ -230,6 +276,49 @@ describe("move_column / move_cell / blank_cell", function()
 		assert.same({ "| x   | b   |", "| --- | --- |", "| a   | y   |", "| z   | w   |" }, get_buf())
 		assert.same({ 1, 2 }, cursor())
 		assert.is_false(MT.move_cell("up"))
+	end)
+
+	it("carries a cell from its origin, swapping only the two ends", function()
+		set_buf({
+			"| h1 | h2 | h3 |",
+			"| --- | --- | --- |",
+			"| a | b | c |",
+			"| d | e | f |",
+		}, 3, 2)
+		assert.same({ row = 2, col = 1, offset = 0 }, MT.cursor_cell())
+		local carry = {}
+		for _, dir in ipairs({ "right", "down", "right" }) do
+			assert.is_true(MT.move_cell(dir, carry))
+		end
+		assert.same({
+			"| h1  | h2  | h3  |",
+			"| --- | --- | --- |",
+			"| f   | b   | c   |",
+			"| d   | e   | a   |",
+		}, get_buf())
+		-- walking back onto the origin restores the table
+		for _, dir in ipairs({ "left", "left", "up" }) do
+			assert.is_true(MT.move_cell(dir, carry))
+		end
+		assert.same("| a   | b   | c   |", get_buf()[3])
+		assert.same("| d   | e   | f   |", get_buf()[4])
+	end)
+
+	it("restarts a carry when the cursor left the carried cell", function()
+		set_buf({ "| a | b | c |", "| - | - | - |", "| d | e | f |" }, 1, 2)
+		local carry = {}
+		assert.is_true(MT.move_cell("right", carry)) -- a <-> b, cursor on a at (1,2)
+		vim.api.nvim_win_set_cursor(0, { 3, 8 }) -- onto e, in the realigned table
+		assert.is_true(MT.move_cell("right", carry)) -- plain e <-> f, a stays put
+		assert.same({ "| b   | a   | c   |", "| --- | --- | --- |", "| d   | f   | e   |" }, get_buf())
+		assert.same({ row = 2, col = 2, offset = 0 }, carry.origin)
+	end)
+
+	it("ignores a carry origin outside the table", function()
+		set_buf({ "| a | b |", "| - | - |", "| d | e |" }, 3, 2)
+		local carry = { origin = { row = 0, col = 1, offset = 0 }, at = { row = 2, col = 1, offset = 0 } }
+		assert.is_true(MT.move_cell("right", carry))
+		assert.same({ "| a   | b   |", "| --- | --- |", "| e   | d   |" }, get_buf())
 	end)
 
 	it("moves a cell sideways", function()

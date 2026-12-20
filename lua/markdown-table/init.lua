@@ -258,15 +258,42 @@ local function on_table_at_cursor(transform, allow_headerless)
 	end)
 end
 
+---Whether next_row should leave the table here, like org's RET: on a complete table's
+---last body line, before its first pipe or past its last one. A header with no separator
+---yet doesn't count, so next_row still completes it.
+---@return boolean
+local function at_table_exit()
+	local lnum, col = unpack(vim.api.nvim_win_get_cursor(0))
+	local first, last = EditTable.table_range_at(lnum)
+	if not first or lnum ~= last then
+		return false
+	end
+	local model = require("markdown-table.model").parse(vim.api.nvim_buf_get_lines(0, first - 1, last, false))
+	-- #rows == 1: the last line is the separator, where next_row adds the first body row
+	if not model or not model.has_separator or #model.rows == 1 then
+		return false
+	end
+	local line = vim.api.nvim_get_current_line()
+	-- outside insert mode the cursor sits on a char, so col 0 is on a leading `|`, not before it
+	local on_char = vim.api.nvim_get_mode().mode:sub(1, 1) == "i" and 0 or 1
+	local before_first = line:sub(1, col + on_char):match("^%s*$") ~= nil
+	local past_last = line:sub(col + 1):match("^%s*$") ~= nil and line:sub(1, col):match("|%s*$") ~= nil
+	return before_first or past_last
+end
+
 ---@class InTableArgs
 ---@field headerless? boolean also true on `|` lines with no separator row, which only
 ---next_cell acts on (completing them into a table)
+---@field next_row? boolean false where next_row would leave the table instead of acting
 
 ---Whether the cursor is in a table outside a code or HTML block. Changes nothing, so
 ---it's safe in expression mappings, e.g. as a mini.keymap step condition.
 ---@param args? InTableArgs
 ---@return boolean
 function M.in_table(args)
+	if args and args.next_row and at_table_exit() then
+		return false
+	end
 	local first, last = EditTable.table_range_at(vim.api.nvim_win_get_cursor(0)[1])
 	if not first or not last then
 		return false
@@ -297,8 +324,13 @@ end
 
 ---Align and go to the same column in the next row, adding a blank row past the end or
 ---below the header. Completes a header with no separator into a table, like next_cell.
+---Before the first pipe or past the last one on the table's last line it does nothing,
+---so `<CR>` there can fall back to a plain newline and leave the table, like org's RET.
 ---@return boolean
 function M.next_row()
+	if at_table_exit() then
+		return false
+	end
 	return on_table_at_cursor(Ops.next_row, true)
 end
 
@@ -347,12 +379,31 @@ function M.move_column(direction)
 	end)
 end
 
+---Cell under the cursor, in table coordinates that survive realignment; nil outside a table
+---@return TableCursor?
+function M.cursor_cell()
+	local lnum, byte_col = unpack(vim.api.nvim_win_get_cursor(0))
+	local first, last = EditTable.table_range_at(lnum)
+	if not first or not last then
+		return nil
+	end
+	local lines = vim.api.nvim_buf_get_lines(0, first - 1, last, false)
+	local Model = require("markdown-table.model")
+	local model = Model.parse(lines)
+	if not model or not model.has_separator then
+		return nil
+	end
+	return Model.locate(model, lines, lnum - first + 1, byte_col)
+end
+
 ---Swap the cursor cell with its neighbour (org's `S-arrows`)
 ---@param direction Direction
+---@param carry? CellCarry pass the same (initially empty) table to each move to carry
+---one cell: each move then swaps only that cell and the target
 ---@return boolean
-function M.move_cell(direction)
+function M.move_cell(direction, carry)
 	return on_table_at_cursor(function(model, cur)
-		return Ops.move_cell(model, cur, direction)
+		return Ops.move_cell(model, cur, direction, carry)
 	end)
 end
 
