@@ -29,6 +29,7 @@ end
 ---@field paste_mode? "before" | "after" paste the column before or after current column, default to after
 ---@field search_mode? SearchMode: where to search for closes table. If not provided, inferred from paste_mode
 ---@field from_reg? string | string[] | boolean register to paste columns from. A name, list of names, or `true` to route by 'clipboard'. nil adds a blank column
+---@field keep_cursor? boolean stay in the cursor's cell instead of moving into the new column
 
 ---Paste or add column
 ---@param args? PasteColumnArgs
@@ -48,12 +49,12 @@ function M.paste_column(args)
 		return
 	end
 
-	local column_idx = EditTable.is_cursor_inside_table(pos, table_pos)
-			and EditTable.get_column_under_pos({
-				table_pos = table_pos,
-				cursor_pos = pos,
-			})
-		or (is_paste_after and math.huge or 0)
+	local cursor_col = EditTable.is_cursor_inside_table(pos, table_pos)
+		and EditTable.get_column_under_pos({
+			table_pos = table_pos,
+			cursor_pos = pos,
+		})
+	local column_idx = cursor_col or (is_paste_after and math.huge or 0)
 
 	if is_paste_after and column_idx ~= math.huge then
 		column_idx = column_idx + 1
@@ -66,6 +67,7 @@ function M.paste_column(args)
 			require("markdown-table.config").options.paste.missing_separator
 		)
 	end
+	local line_before = vim.fn.getline(pos[2])
 	EditTable.add_column({
 		table_pos = table_pos,
 		column_idx = column_idx,
@@ -73,12 +75,21 @@ function M.paste_column(args)
 		config = require("markdown-table.config").options.new_column,
 	})
 	if not require("markdown-table.config").options.align.on_edit then
+		if args.keep_cursor and cursor_col and not is_paste_after then
+			-- no realign: shift by the bytes inserted before the cursor on its row
+			local shift = #vim.fn.getline(pos[2]) - #line_before
+			vim.api.nvim_win_set_cursor(0, { pos[2], pos[3] - 1 + shift })
+		end
 		return
 	end
 	local ninserted = columns and #columns > 0 and #columns or 1
 	EditTable.apply(table_pos.line_start, table_pos.line_end, function(model, cur)
 		if not cur then
 			return true
+		end
+		if args.keep_cursor and cursor_col then
+			-- columns pasted before push the cursor's own one right; 0 = left of the leading pipe
+			return { row = cur.row, col = math.max(1, cursor_col) + (is_paste_after and 0 or ninserted), offset = 0 }
 		end
 		local idx = math.max(1, math.min(model.ncols - ninserted + 1, column_idx))
 		return { row = cur.row, col = idx, offset = 0 }
@@ -300,6 +311,7 @@ end
 ---@class InsertRowArgs
 ---@field position? "before" | "after" default "after"
 ---@field insert? boolean start insert mode in the new row, for `o`/`O` mappings
+---@field keep_cursor? boolean stay in the cursor's cell instead of moving into the new row
 
 ---Insert a blank row and put the cursor in its first cell
 ---@param args? InsertRowArgs
@@ -307,7 +319,7 @@ end
 function M.insert_row(args)
 	args = args or {}
 	local acted = on_table_at_cursor(function(model, cur)
-		return Ops.insert_row(model, cur, args.position)
+		return Ops.insert_row(model, cur, args.position, args.keep_cursor)
 	end)
 	if acted and args.insert then
 		vim.cmd.startinsert()

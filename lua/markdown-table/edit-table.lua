@@ -92,6 +92,11 @@ function M.find_closest_markdown_table(args)
 		local sr, _, er, ec = node:range()
 		-- a pipe_table's end usually points at the start of the following line
 		local last = (ec == 0 and er > sr) and (er - 1) or er
+		-- whitespace-only cells make the markdown grammar split one visual table into several
+		-- pipe_table nodes (or end it early, the rest in an ERROR node), so grow each one over
+		-- the contiguous block of table rows before matching the cursor against it
+		local first_line, last_line = M.grow_range(sr + 1, last + 1, TableParser.is_table_row)
+		sr, last = first_line - 1, last_line - 1
 
 		local candidate, dist = false, nil
 		if cur >= sr and cur <= last then
@@ -108,11 +113,6 @@ function M.find_closest_markdown_table(args)
 		end
 	end
 
-	-- whitespace-only cells make the markdown grammar split one visual table into several
-	-- pipe_table nodes, so grow the range over the whole contiguous block of table rows
-	if best then
-		best.line_start, best.line_end = M.grow_range(best.line_start, best.line_end, TableParser.is_table_row)
-	end
 	return best
 end
 

@@ -76,8 +76,9 @@ end
 ---@param model TableModel
 ---@param cur TableCursor
 ---@param position? "before" | "after" default "after"
+---@param keep_cursor? boolean stay in the cursor's cell instead of moving into the new row
 ---@return TableCursor
-function M.insert_row(model, cur, position)
+function M.insert_row(model, cur, position, keep_cursor)
 	local at
 	if cur.row <= 1 then
 		at = 2
@@ -85,6 +86,9 @@ function M.insert_row(model, cur, position)
 		at = position == "before" and cur.row or cur.row + 1
 	end
 	table.insert(model.rows, at, Model.blank_row(model.ncols))
+	if keep_cursor then
+		return moved(cur, at <= cur.row and cur.row + 1 or cur.row, cur.col)
+	end
 	return cell(at, 1)
 end
 

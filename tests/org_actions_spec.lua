@@ -173,6 +173,16 @@ describe("insert_row", function()
 		MT.insert_row({ position = "before" })
 		assert.same("|     |     |", get_buf()[3])
 	end)
+
+	it("stays in the cursor's cell with keep_cursor", function()
+		set_buf(tbl, 3, 6) -- on y
+		assert.is_true(MT.insert_row({ position = "before", keep_cursor = true }))
+		assert.same({ "|     |     |", "| x   | y   |" }, { get_buf()[3], get_buf()[4] })
+		assert.same({ 4, 8 }, cursor())
+		assert.is_true(MT.insert_row({ keep_cursor = true }))
+		assert.same({ "| x   | y   |", "|     |     |" }, { get_buf()[4], get_buf()[5] })
+		assert.same({ 4, 8 }, cursor())
+	end)
 end)
 
 describe("move_row", function()
@@ -309,6 +319,41 @@ describe("column paste/delete realign", function()
 		MT.paste_column()
 		assert.same({ "| a   | Header | b   |", "| :-- | ------ | --- |", "| x   |        | y   |" }, get_buf())
 		assert.same({ 3, 8 }, cursor())
+	end)
+
+	it("stays in the cursor's cell with keep_cursor", function()
+		Config.setup()
+		set_buf({ "| a | b |", "|:-|-|", "| x | y |" }, 3, 6) -- on y
+		MT.paste_column({ paste_mode = "before", keep_cursor = true })
+		assert.same("| x   |        | y   |", get_buf()[3])
+		assert.same({ 3, 17 }, cursor())
+		MT.paste_column({ keep_cursor = true })
+		assert.same("| x   |        | y   |        |", get_buf()[3])
+		assert.same({ 3, 17 }, cursor())
+	end)
+
+	it("keeps the cursor's cell when left of the leading pipe", function()
+		Config.setup()
+		set_buf({ "  | a | b |", "  |:-|-|", "  | x | y |" }, 3, 0)
+		MT.paste_column({ paste_mode = "before", keep_cursor = true })
+		local line = get_buf()[3]
+		assert.same("x", line:sub(cursor()[2] + 1, cursor()[2] + 1))
+	end)
+
+	it("keeps the cursor's cell with keep_cursor and on_edit = false", function()
+		Config.setup({ align = { on_edit = false } })
+		set_buf({ "| a | b |", "|:-|-|", "| x | y |" }, 3, 6) -- on y
+		MT.paste_column({ paste_mode = "before", keep_cursor = true })
+		local line = get_buf()[3]
+		assert.same("y", line:sub(cursor()[2] + 1, cursor()[2] + 1))
+	end)
+
+	it("pastes after on a table ending in a blank row", function()
+		Config.setup()
+		-- the grammar ends this pipe_table at the separator, the body goes into an ERROR node
+		set_buf({ "| a   | b   |", "| --- | --- |", "| 1   | 2   |", "|     |     |" }, 3, 8)
+		MT.paste_column()
+		assert.same("| 1   | 2   |        |", get_buf()[3])
 	end)
 
 	it("realigns after a delete, as one undo step", function()

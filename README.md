@@ -144,6 +144,10 @@ single undo step and realigns the table, keeping the cursor in its cell.
 | `sort({ method, reverse })`        | `org-table-sort-lines`  | Sort body rows by the cursor column; the selected rows in visual |
 | `in_table({ headerless })`         |                         | Whether the cursor is in a table; changes nothing                |
 
+`insert_row` and `paste_column` take `keep_cursor = true` to leave the cursor in
+its cell instead of moving it into the new row or column, e.g. for a mode that
+keeps inserting around the same cell.
+
 `next_cell` and `next_row` also complete a table: on a header with no separator yet
 (`| Col A | Col B`) or on a partial separator (`|-`) it adds the separator and a
 blank row, and moves into it.
@@ -240,7 +244,10 @@ map_multistep("i", "<CR>", { "pmenu_accept", table_step(mt.next_row, { headerles
 ## Installation
 
 No emacs-style keybindings supplied in theses examples. It's up to you if you
-want to use them, or if you want to map the those actions to somthing else.
+want to use them, or if you want to map the those actions to something else.
+
+An example of full and quite lengthy list of all main actions mapped can be
+found in [my personal config](https://github.com/religiosa1/nvim-config/blob/fbd2d9e718b75affdec51f2f21245547b9a98f62/lua/plugins/lang_markdown.lua#L202-L202)
 
 ### Lazy:
 
