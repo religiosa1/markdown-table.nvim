@@ -192,6 +192,21 @@ cursor in its cell.
 in its cell instead of moving it into the new row or column, e.g. for a mode
 that keeps inserting around the same cell.
 
+`move_cell` can take a carry table to move one cell instead: pass the same
+(initially empty) table to every move, e.g. `local carry = {}` then
+`mt.move_cell("right", carry)`. Each move swaps only the carried cell and the
+target and puts the previous swap back, so `right, down, right` swaps two cells
+diagonally apart rather than shifting every cell on the path. If the cursor has
+left the carried cell in between, the carry restarts from the cursor’s cell.
+`cursor_cell()` returns the cell under the cursor in table coordinates, which
+stay valid across realignment.
+
+On a table’s last row, `next_row` returns false with the cursor before the
+first pipe or past the last one, so `<CR>` there falls back to a plain newline
+and leaves the table, like org’s RET. `next_cell` and `insert_row` still add
+a row there. `in_table({ next_row = true })` returns false there too, for
+mappings that check it first.
+
 `next_cell` and `next_row` also complete a table: on a header with no separator
 yet (`| Col A | Col B`) or on a partial separator (`|-`) it adds the separator
 and a blank row, and moves into it.
@@ -283,7 +298,7 @@ conditions run in an expression mapping, where text can’t be changed, so use
     -- headerless: <Tab> on `| Col A | Col B` completes it into a table
     map_multistep({ "n", "i" }, "<Tab>", { "pmenu_next", table_step(mt.next_cell, { headerless = true }) })
     map_multistep({ "n", "i" }, "<S-Tab>", { "pmenu_prev", table_step(mt.prev_cell) })
-    map_multistep("i", "<CR>", { "pmenu_accept", table_step(mt.next_row, { headerless = true }) })
+    map_multistep("i", "<CR>", { "pmenu_accept", table_step(mt.next_row, { headerless = true, next_row = true }) })
 <
 
 
@@ -294,7 +309,7 @@ want to use them, or if you want to map the those actions to something else.
 
 An example of full and quite lengthy list of all main actions mapped can be
 found in my personal config
-<https://github.com/religiosa1/nvim-config/blob/fbd2d9e718b75affdec51f2f21245547b9a98f62/lua/plugins/lang_markdown.lua#L202-L202>
+<https://github.com/religiosa1/nvim-config/blob/d4140317eaede7294c1f52608c6f1950893adabe/lua/plugins/lang_markdown.lua#L208-L208>
 
 
 LAZY: ~
