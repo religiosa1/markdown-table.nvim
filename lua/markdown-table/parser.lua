@@ -7,12 +7,30 @@ function M.is_table_row(line)
 	return line ~= nil and line:match("^%s*|") ~= nil
 end
 
---- Split a table row into segments delimited by unescaped `|`.
---- `cells[1]` is the text left of the leading pipe (usually indentation), `cells[#cells]`
---- is the text right of the trailing pipe; the actual columns are `cells[2 .. #cells-1]`.
+--- Position past the code span opened by the backtick run at `pos`, or past the run
+--- alone when no run of the same length closes it (its backticks are literal then).
 --- @param line string
+--- @param pos integer 1-based start of the backtick run
+--- @return integer
+local function skip_code_span(line, pos)
+	local run = #line:match("^`+", pos)
+	local from = pos + run
+	while true do
+		local s, e = line:find("`+", from)
+		if not s then
+			return pos + run
+		end
+		if e - s + 1 == run then
+			return e + 1
+		end
+		from = e + 1
+	end
+end
+
+--- @param line string
+--- @param code_spans boolean a bare `|` inside a code span doesn't split
 --- @return string[]
-function M.split_row(line)
+local function scan_row(line, code_spans)
 	-- byte scan so a `\|` stays inside its cell, and the char before each pipe is
 	-- kept (a regex split would eat both). there's seemingly a discrepancy between
 	-- how CommonMark and github-flavored parsers handle r'\\|' vs '\|', but it's
@@ -24,6 +42,8 @@ function M.split_row(line)
 		local c = line:sub(pos, pos)
 		if c == "\\" then
 			pos = pos + 2 -- skip the escaped char
+		elseif c == "`" and code_spans then
+			pos = skip_code_span(line, pos)
 		elseif c == "|" then
 			table.insert(cells, line:sub(seg_start, pos - 1))
 			seg_start = pos + 1
@@ -36,12 +56,74 @@ function M.split_row(line)
 	return cells
 end
 
---- The inner columns of a bordered row (`split_row` minus the outer extras).
+--- Split a table row into segments delimited by unescaped `|`.
+--- `cells[1]` is the text left of the leading pipe (usually indentation), `cells[#cells]`
+--- is the text right of the trailing pipe; the actual columns are `cells[2 .. #cells-1]`.
+--- Unlike GFM, a row that'd have more cells than `max_cells` doesn't split on a bare `|`
+--- inside a code span: it's a common slip, and `escape_bare_pipes` writes it back as
+--- GFM's `\|`. Only past `max_cells`, as backticks in two cells (`` ` `` | `` ` ``) pair
+--- up into a span too, and would merge valid cells.
 --- @param line string
+--- @param max_cells? integer the header's cell count, see `header_ncols`
 --- @return string[]
-function M.split_inner(line)
-	local cells = M.split_row(line)
-	return { unpack(cells, 2, #cells - 1) }
+function M.split_row(line, max_cells)
+	local cells = scan_row(line, false)
+	if max_cells and #cells - 2 > max_cells then
+		local lenient = scan_row(line, true)
+		if #lenient < #cells then
+			return lenient
+		end
+	end
+	return cells
+end
+
+--- Cell count of a table's header row, the `max_cells` of `split_row` for its rows
+--- @param header string
+--- @return integer
+function M.header_ncols(header)
+	return #M.split_row(header) - 2
+end
+
+--- Escape every `|` that isn't escaped yet. Within a cell those can only come from code
+--- spans (see `split_row`), where GFM needs `\|` too.
+--- @param text string
+--- @return string
+--- @return integer count of escaped pipes
+function M.escape_bare_pipes(text)
+	if not text:find("|", 1, true) then -- runs on every cell of every realign
+		return text, 0
+	end
+	local out, count = {}, 0
+	local pos = 1
+	while pos <= #text do
+		local c = text:sub(pos, pos)
+		if c == "\\" then
+			out[#out + 1] = text:sub(pos, pos + 1)
+			pos = pos + 2
+		else
+			if c == "|" then
+				out[#out + 1] = "\\"
+				count = count + 1
+			end
+			out[#out + 1] = c
+			pos = pos + 1
+		end
+	end
+	return table.concat(out), count
+end
+
+--- Raw text into cell content: every `|` escaped
+--- @param text string
+--- @return string
+function M.escape_pipes(text)
+	return (text:gsub("|", "\\|"))
+end
+
+--- Cell content into raw text: `\|` unescaped
+--- @param text string
+--- @return string
+function M.unescape_pipes(text)
+	return (text:gsub("\\|", "|"))
 end
 
 --- Join cells with `|`. Inner cells only yields a borderless row; a full `split_row`
@@ -97,7 +179,20 @@ local function separator_cell(width, align)
 	return string.rep("-", width)
 end
 
---- Align one column (column-major, header first), matching prettier's layout: trim every
+--- Pad cell content to a column's display width, as `" content "`
+--- @param text string trimmed content
+--- @param text_width integer its display width
+--- @param width integer the column's display width
+--- @param align ColumnAlign
+--- @return string padded
+--- @return integer left padding of the content, past the leading space
+function M.pad_cell(text, text_width, width, align)
+	local gap = width - text_width
+	local left = align == "right" and gap or align == "center" and math.floor(gap / 2) or 0
+	return " " .. string.rep(" ", left) .. text .. string.rep(" ", gap - left) .. " ", left
+end
+
+--- Align one column (column-major, header first), loosely matching prettier's layout: trim every
 --- cell and pad it to the column's display width (min 3, center pads left-floor); row 2
 --- becomes the header separator. The single place that decides cell width and padding.
 --- @param cells string[]
@@ -122,10 +217,7 @@ function M.align_column(cells, align)
 		if r == 2 then
 			out[r], lefts[r] = " " .. separator_cell(width, align) .. " ", 0
 		else
-			local gap = width - widths[r]
-			local left = align == "right" and gap or align == "center" and math.floor(gap / 2) or 0
-			out[r] = " " .. string.rep(" ", left) .. cell .. string.rep(" ", gap - left) .. " "
-			lefts[r] = left
+			out[r], lefts[r] = M.pad_cell(cell, widths[r], width, align)
 		end
 	end
 	return out, lefts

@@ -146,8 +146,8 @@ end
 ---@field to_reg? RegisterParam register(s) to put the result into, default `true` (route by 'clipboard')
 ---@field no_notify? boolean skip the yank notification (see `yank.message` config)
 
----Line range to convert: the visual selection, else the markdown table under the
----cursor, else the block of tab-containing lines around it.
+---Line range to convert: the visual selection, else the box table or the block of
+---tab-containing lines around the cursor, else the markdown table under it.
 ---@return integer?, integer? 1-based start and end lines (inclusive)
 local function get_convert_range()
 	local cursors = EditTable.get_start_stop_cursors_pos()
@@ -161,8 +161,11 @@ local function get_convert_range()
 	local function is_tsv(line)
 		return not TableParser.is_table_row(line) and line:find("\t", 1, true) ~= nil
 	end
-	if is_tsv(vim.fn.getline(cur)) then
-		return EditTable.grow_range(cur, cur, is_tsv)
+	local Box = require("markdown-table.box")
+	for _, is_block_line in ipairs({ Box.is_box_line, is_tsv }) do
+		if is_block_line(vim.fn.getline(cur)) then
+			return EditTable.grow_range(cur, cur, is_block_line)
+		end
 	end
 
 	local table_pos = EditTable.find_closest_markdown_table({ pos = cursors.current, search_mode = "exact" })
@@ -186,15 +189,15 @@ local function read_convert_lines()
 	return vim.api.nvim_buf_get_lines(0, first - 1, last, false), first, last
 end
 
----Convert lines between a markdown table and TSV
+---Convert lines between a markdown table, TSV and a box-drawing table
 ---@param lines string[]
 ---@param args? ConvertOpts
 ---@return string[]
 function M.convert_lines(lines, args)
-	return require("markdown-table.tsv").convert(lines, args)
+	return require("markdown-table.convert").convert(lines, args)
 end
 
----Convert the table under the cursor/selection between markdown and TSV, in place
+---Convert the table under the cursor/selection between markdown, TSV and a box table, in place
 ---@param args? ConvertOpts
 function M.convert_table(args)
 	local lines, first, last = read_convert_lines()
@@ -202,12 +205,12 @@ function M.convert_table(args)
 		return
 	end
 	args = args or {}
-	local Tsv = require("markdown-table.tsv")
+	local Convert = require("markdown-table.convert")
 	-- TSV pasted into a table's body or right below it is more rows for that table
 	if
 		(args.direction == nil or args.direction == "auto")
 		and first > 1
-		and Tsv.resolve_direction(lines) == "to_markdown"
+		and Convert.resolve_direction(lines) == "to_markdown"
 		and TableParser.is_table_row(vim.fn.getline(first - 1))
 	then
 		args = vim.tbl_extend("force", args, { skip_header = true })
@@ -223,7 +226,7 @@ function M.yank_converted(args)
 	if not lines then
 		return
 	end
-	local direction = require("markdown-table.tsv").resolve_direction(lines, args.direction)
+	local direction = require("markdown-table.convert").resolve_direction(lines, args.direction)
 	local converted = M.convert_lines(lines, { direction = direction, skip_header = args.skip_header })
 	require("markdown-table.registers").lines_to_reg(converted, args.to_reg or true)
 
@@ -244,8 +247,9 @@ end
 ---@param transform TableTransform
 ---@param allow_headerless? boolean act on `|` lines with no separator row, which are
 ---only a table to next_cell's header completion and plain text to everything else
+---@param move_only? boolean only move the cursor, see `EditTable.apply`
 ---@return boolean # false when not in a table or there was nothing to do
-local function on_table_at_cursor(transform, allow_headerless)
+local function on_table_at_cursor(transform, allow_headerless, move_only)
 	local first, last = EditTable.table_range_at(vim.api.nvim_win_get_cursor(0)[1])
 	if not first or not last then
 		return false
@@ -255,7 +259,24 @@ local function on_table_at_cursor(transform, allow_headerless)
 			return nil
 		end
 		return transform(model, ...)
-	end)
+	end, move_only)
+end
+
+---@class TableNavArgs
+---@field align? boolean default true. false moves without touching the text: no realign,
+---no added rows or header completion; the action returns false where it'd need those
+
+---Run a navigation op; with `align = false` it only moves the cursor, so a headerless
+---table is left alone too, and the op gets `no_grow` so it never adds rows
+---@param op fun(model: TableModel, cur: TableCursor, no_grow?: boolean): TableCursor?
+---@param args? TableNavArgs
+---@param allow_headerless? boolean
+---@return boolean
+local function navigate(op, args, allow_headerless)
+	local move_only = args ~= nil and args.align == false
+	return on_table_at_cursor(function(model, cur)
+		return op(model, cur, move_only)
+	end, allow_headerless and not move_only, move_only)
 end
 
 ---Whether next_row should leave the table here, like org's RET: on a complete table's
@@ -317,27 +338,30 @@ end
 
 ---Align and go to the next cell, appending a row past the last one. On a header with
 ---no separator (`| A | B`), or a partial separator (`|-`), completes it into a table.
+---@param args? TableNavArgs
 ---@return boolean
-function M.next_cell()
-	return on_table_at_cursor(Ops.next_cell, true)
+function M.next_cell(args)
+	return navigate(Ops.next_cell, args, true)
 end
 
 ---Align and go to the same column in the next row, adding a blank row past the end or
 ---below the header. Completes a header with no separator into a table, like next_cell.
 ---Before the first pipe or past the last one on the table's last line it does nothing,
 ---so `<CR>` there can fall back to a plain newline and leave the table, like org's RET.
+---@param args? TableNavArgs
 ---@return boolean
-function M.next_row()
+function M.next_row(args)
 	if at_table_exit() then
 		return false
 	end
-	return on_table_at_cursor(Ops.next_row, true)
+	return navigate(Ops.next_row, args, true)
 end
 
 ---Align and go to the previous cell, skipping the separator
+---@param args? TableNavArgs
 ---@return boolean
-function M.prev_cell()
-	return on_table_at_cursor(Ops.prev_cell)
+function M.prev_cell(args)
+	return navigate(Ops.prev_cell, args)
 end
 
 ---@class InsertRowArgs
@@ -494,23 +518,32 @@ function M.sort(args)
 	end)
 end
 
+---Whether the table is realigned on leaving insert mode in a buffer:
+---`vim.b.markdown_table_auto_align`, else `vim.g.markdown_table_auto_align`, else
+---the `align.on_insert_leave` option
+---@param buf? integer default current
+---@return boolean
+function M.auto_align_enabled(buf)
+	return vim.F.if_nil(
+		vim.b[buf or 0].markdown_table_auto_align,
+		vim.g.markdown_table_auto_align,
+		require("markdown-table.config").options.align.on_insert_leave
+	) == true
+end
+
 ---MarkdownTable plugin initializer
 ---@param opts? MarkdownTablePluginConfig
 function M.setup(opts)
-	local Config = require("markdown-table.config")
-	Config.setup(opts)
-	local group = vim.api.nvim_create_augroup("markdown-table-align", { clear = true })
-	if Config.options.align.on_insert_leave then
-		vim.api.nvim_create_autocmd("InsertLeave", {
-			group = group,
-			-- markdown only: a line starting with `|` is a table there, not e.g. a Haskell guard
-			callback = function(ev)
-				if vim.bo[ev.buf].filetype == "markdown" then
-					M.align()
-				end
-			end,
-		})
-	end
+	require("markdown-table.config").setup(opts)
+	vim.api.nvim_create_autocmd("InsertLeave", {
+		group = vim.api.nvim_create_augroup("markdown-table-align", { clear = true }),
+		-- markdown only: a line starting with `|` is a table there, not e.g. a Haskell guard
+		callback = function(ev)
+			if vim.bo[ev.buf].filetype == "markdown" and M.auto_align_enabled(ev.buf) then
+				M.align()
+			end
+		end,
+	})
 end
 
 return M

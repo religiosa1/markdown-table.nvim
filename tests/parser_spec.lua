@@ -62,16 +62,6 @@ describe("parser split_row/join_row round-trip", function()
 	end)
 end)
 
-describe("parser.split_inner", function()
-	it("returns only the inner columns of a bordered row", function()
-		assert.same({ " a ", " b " }, parser.split_inner("| a | b |"))
-	end)
-
-	it("drops leading indentation with the outer extras", function()
-		assert.same({ " a ", " b " }, parser.split_inner("   | a | b |"))
-	end)
-end)
-
 describe("parser.join_inner", function()
 	it("joins cells borderless, no outer pipes", function()
 		assert.equals(" a | b ", parser.join_inner({ " a ", " b " }))
@@ -108,5 +98,29 @@ describe("parser.pluck_columns", function()
 		local ragged = { parser.split_row("| a |") } -- one real column
 		-- column 1 -> " a ", column 2 -> the right extra "" (range clamped by caller normally)
 		assert.same({ { " a " }, { "" } }, parser.pluck_columns(ragged, 1, 2))
+	end)
+end)
+
+describe("parser code spans", function()
+	it("doesn't split on a pipe inside a code span past the header's cell count", function()
+		assert.same({ "", " `a|b` ", " c ", "" }, parser.split_row("| `a|b` | c |", 2))
+		assert.same({ "", " ``a`|b`` ", " c ", "" }, parser.split_row("| ``a`|b`` | c |", 2))
+	end)
+
+	it("splits on it as GFM does within the header's cell count, or without one", function()
+		assert.same({ "", " `a", "b` ", " c ", "" }, parser.split_row("| `a|b` | c |", 3))
+		assert.same({ "", " `a", "b` ", " c ", "" }, parser.split_row("| `a|b` | c |"))
+	end)
+
+	it("splits after an unclosed backtick run", function()
+		assert.same({ "", " a` ", " b ", " c ", "" }, parser.split_row("| a` | b | c |", 2))
+		-- the unclosed `` is literal, the single backticks after it pair up
+		assert.same({ "", " ``a` | b` ", " c ", "" }, parser.split_row("| ``a` | b` | c |", 2))
+	end)
+
+	it("escapes only bare pipes", function()
+		local escaped, count = parser.escape_bare_pipes("`a|b\\|c|`")
+		assert.equals("`a\\|b\\|c\\|`", escaped)
+		assert.equals(2, count)
 	end)
 end)

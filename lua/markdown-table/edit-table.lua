@@ -132,6 +132,12 @@ function M.grow_range(first, last, pred)
 	return first, last
 end
 
+--- @param table_pos TablePosition
+--- @return integer
+local function header_ncols(table_pos)
+	return TableParser.header_ncols(read_buffer_line(0, table_pos.line_start))
+end
+
 ---@class GetColumnUnderPosArgs
 ---@field table_pos TablePosition
 ---@field cursor_pos CursorPosition
@@ -149,13 +155,19 @@ function M.get_column_under_pos(args)
 	if line == nil then
 		return 0
 	end
+	local segs = TableParser.split_row(line, header_ncols(args.table_pos))
 
-	-- trimming the rightmost separator on the right
-	line = line:gsub("[^\\]|[^|]*$", "")
-
-	-- count unescaped '|' at or before the cursor; a pipe belongs to the cell on its right,
-	-- so the leading pipe yields column 1
-	return #TableParser.split_row(line:sub(1, col)) - 1
+	-- count the delimiting pipes at or before the cursor, but the rightmost one; a pipe
+	-- belongs to the cell on its right, so the leading pipe yields column 1
+	local count, pipe_pos = 0, 0
+	for i = 1, #segs - 2 do
+		pipe_pos = pipe_pos + #segs[i] + 1
+		if pipe_pos > col then
+			break
+		end
+		count = count + 1
+	end
+	return count
 end
 
 ---@class AddColumnArgs
@@ -175,17 +187,18 @@ function M.add_column(args)
 		return
 	end
 
+	local max_cells = TableParser.header_ncols(lines[1])
 	local columns = args.columns
 	if not columns or #columns == 0 then
 		-- actual insert position, as clamped below (column_idx may be math.huge)
-		local ncols = #TableParser.split_row(lines[1]) - 2
+		local ncols = max_cells
 		local idx = math.max(1, math.min(ncols + 1, args.column_idx))
 		columns = { CreateTable.create_column(args.config, nrows, idx) }
 	end
 	columns = normalize_columns(columns, nrows)
 
 	for line_n, line in ipairs(lines) do
-		local cells = TableParser.split_row(line)
+		local cells = TableParser.split_row(line, max_cells)
 		if #cells >= 2 then
 			-- clamp into the inner-column range; +1 skips the left extra (cells[1])
 			local at = math.max(1, math.min(#cells - 1, args.column_idx)) + 1
@@ -214,9 +227,10 @@ function M.delete_column(opts)
 		return {}
 	end
 
+	local max_cells = TableParser.header_ncols(lines[1])
 	local columns = vim.iter(lines)
 		:map(function(row)
-			return TableParser.split_row(row)
+			return TableParser.split_row(row, max_cells)
 		end)
 		:totable()
 
@@ -298,8 +312,10 @@ end
 --- @param first integer 1-based
 --- @param last integer 1-based, inclusive
 --- @param transform TableTransform
+--- @param move_only? boolean only move the cursor, in the text as it is; the transform
+--- must not change the model
 --- @return boolean false when there's no table or the transform had nothing to do
-function M.apply(first, last, transform)
+function M.apply(first, last, transform, move_only)
 	local Model = require("markdown-table.model")
 	local lines = vim.api.nvim_buf_get_lines(0, first - 1, last, false)
 	local model = Model.parse(lines)
@@ -316,6 +332,13 @@ function M.apply(first, last, transform)
 	local target = transform(model, cur, locate)
 	if target == nil then
 		return false
+	end
+	if move_only then
+		if type(target) == "table" then
+			local line_idx, byte_col = Model.source_position(model, lines, target)
+			vim.api.nvim_win_set_cursor(0, { first + line_idx - 1, byte_col })
+		end
+		return true
 	end
 	local out, starts = Model.render(model)
 	if not vim.deep_equal(out, lines) then

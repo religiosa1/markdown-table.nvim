@@ -9,6 +9,7 @@ local M = {}
 ---@field align ColumnAlign[] per column, from the separator's `:` markers
 ---@field ncols integer
 ---@field has_separator boolean whether the source had a separator on its 2nd line
+---@field header_ncols? integer cell count of the source header, for re-splitting source lines
 
 ---Cell under the cursor. `row` is a model row, 0 when on the separator line.
 ---@class TableCursor
@@ -18,14 +19,22 @@ local M = {}
 
 ---Inner cells of a row. A missing trailing pipe makes the tail a cell, like org does with `|q`.
 ---@param line string
+---@param max_cells integer see `TableParser.split_row`
 ---@return string[] cells untrimmed
-local function get_row_cells(line)
-	local segs = TableParser.split_row(line)
+local function get_row_cells(line, max_cells)
+	local segs = TableParser.split_row(line, max_cells)
 	local cells = { unpack(segs, 2, #segs - 1) }
 	if #segs > 1 and vim.trim(segs[#segs]) ~= "" then
 		cells[#cells + 1] = segs[#segs]
 	end
 	return cells
+end
+
+---Trimmed cell content, with code span pipes escaped (see `TableParser.split_row`)
+---@param cell string
+---@return string
+local function normalize_cell(cell)
+	return (TableParser.escape_bare_pipes(vim.trim(cell)))
 end
 
 ---@param cells string[]
@@ -42,6 +51,19 @@ local function is_separator(cells)
 	return true
 end
 
+---Pad every row to `ncols` cells and default the missing alignments
+---@param model TableModel
+---@return TableModel
+local function fill(model)
+	for c = 1, model.ncols do
+		model.align[c] = model.align[c] or false
+	end
+	for _, row in ipairs(model.rows) do
+		M.pad_row(row, model.ncols)
+	end
+	return model
+end
+
 ---@param lines string[] table lines, header first
 ---@return TableModel? nil if there are no cells at all
 function M.parse(lines)
@@ -54,29 +76,36 @@ function M.parse(lines)
 		align = {},
 		ncols = 0,
 		has_separator = false,
+		header_ncols = TableParser.header_ncols(lines[1]),
 	}
 	for i, line in ipairs(lines) do
-		local cells = get_row_cells(line)
+		local cells = get_row_cells(line, model.header_ncols)
 		if i == 2 and is_separator(cells) then
 			model.has_separator = true
 			for c, cell in ipairs(cells) do
 				model.align[c] = TableParser.parse_align(cell)
 			end
 		else
-			model.rows[#model.rows + 1] = vim.tbl_map(vim.trim, cells)
+			model.rows[#model.rows + 1] = vim.tbl_map(normalize_cell, cells)
 		end
 		model.ncols = math.max(model.ncols, #cells)
 	end
 	if model.ncols == 0 then
 		return nil
 	end
-	for c = 1, model.ncols do
-		model.align[c] = model.align[c] or false
+	return fill(model)
+end
+
+---Model of rows of cell content, with a separator and no alignment
+---@param rows string[][] header first; short rows are padded in place
+---@param indent? string
+---@return TableModel
+function M.from_rows(rows, indent)
+	local ncols = 0
+	for _, row in ipairs(rows) do
+		ncols = math.max(ncols, #row)
 	end
-	for _, row in ipairs(model.rows) do
-		M.pad_row(row, model.ncols)
-	end
-	return model
+	return fill({ indent = indent or "", rows = rows, align = {}, ncols = ncols, has_separator = true })
 end
 
 ---@param row string[]
@@ -142,6 +171,30 @@ function M.render(model)
 	return lines, starts
 end
 
+---Where a model cell's content starts in the source lines it was parsed from, for moving
+---the cursor without rerendering; one space into a blank cell, like the rendered layout
+---@param model TableModel
+---@param lines string[]
+---@param target TableCursor
+---@return integer line_idx 1-based index into `lines`
+---@return integer byte_col 0-based
+function M.source_position(model, lines, target)
+	local line_idx = model.has_separator and M.row_to_line(target.row) or target.row
+	local segs = TableParser.split_row(lines[line_idx], model.header_ncols)
+	-- a short row has no such cell: its last one
+	local col = math.max(1, math.min(target.col, #segs - 2))
+	local pos = col -- the pipes before the cell
+	for i = 1, col do
+		pos = pos + #segs[i]
+	end
+	local seg = segs[col + 1] or ""
+	local content = vim.trim(seg)
+	if content == "" then
+		return line_idx, pos + math.min(1, #seg)
+	end
+	return line_idx, pos + #seg:match("^%s*") + math.min(target.offset, #content)
+end
+
 ---Cell under a byte position of a source table line.
 ---A pipe belongs to the cell on its right; text past the last pipe to the last cell.
 ---@param model TableModel
@@ -152,7 +205,7 @@ end
 function M.locate(model, lines, line_idx, byte_col)
 	local row = model.has_separator and line_to_row(line_idx) or line_idx
 
-	local segs = TableParser.split_row(lines[line_idx])
+	local segs = TableParser.split_row(lines[line_idx], model.header_ncols)
 	local hit, hit_start = #segs, 0
 	local pos = 0
 	for i, seg in ipairs(segs) do
@@ -174,11 +227,14 @@ function M.locate(model, lines, line_idx, byte_col)
 		byte_col = math.huge
 	end
 	local seg = segs[hit]
-	local offset = byte_col - (hit_start + #seg:match("^%s*"))
+	local content = vim.trim(seg)
+	local offset = math.max(0, math.min(#content, byte_col - (hit_start + #seg:match("^%s*"))))
+	-- parse escapes code span pipes: count the backslashes it adds before the cursor
+	local _, added = TableParser.escape_bare_pipes(content:sub(1, offset))
 	return {
 		row = row,
 		col = math.min(hit - 1, model.ncols),
-		offset = math.max(0, math.min(#vim.trim(seg), offset)),
+		offset = offset + added,
 	}
 end
 

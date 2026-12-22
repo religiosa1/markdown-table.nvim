@@ -29,6 +29,19 @@ describe("align", function()
 		assert.same({ 3, 7 }, cursor())
 	end)
 
+	it("escapes pipes in code spans, keeping the cursor on its char", function()
+		set_buf({ "| a | b |", "|-|-|", "| `x|y|z` | q |" }, 3, 7) -- on z
+		assert.is_true(MT.align())
+		assert.same({ "| a         | b   |", "| --------- | --- |", "| `x\\|y\\|z` | q   |" }, get_buf())
+		assert.same({ 3, 9 }, cursor())
+	end)
+
+	it("keeps GFM cells with a backtick each, rather than pairing them up", function()
+		set_buf({ "| Tick | Note |", "| --- | --- |", "| ` | one ` here |" }, 1, 2)
+		assert.is_true(MT.align())
+		assert.same({ "| Tick | Note       |", "| ---- | ---------- |", "| `    | one ` here |" }, get_buf())
+	end)
+
 	it("returns false outside a table, or in a code block", function()
 		set_buf({ "text" }, 1, 0)
 		assert.is_false(MT.align())
@@ -469,5 +482,75 @@ describe("column paste/delete realign", function()
 		set_buf({ "| a | b |", "| --- | --- |", "| x | y |" }, 3, 2)
 		MT.paste_column({ from_reg = "z" })
 		assert.same({ "| a |   n | b |", "| --- | --: | --- |", "| x |   1 | y |" }, get_buf())
+	end)
+end)
+
+describe("auto align on InsertLeave", function()
+	after_each(function()
+		vim.g.markdown_table_auto_align = nil
+		vim.b.markdown_table_auto_align = nil
+		Config.setup()
+	end)
+
+	it("follows the option, then vim.g, then vim.b", function()
+		MT.setup({ align = { on_insert_leave = true } })
+		assert.is_true(MT.auto_align_enabled())
+		vim.g.markdown_table_auto_align = false
+		assert.is_false(MT.auto_align_enabled())
+		vim.b.markdown_table_auto_align = true
+		assert.is_true(MT.auto_align_enabled())
+	end)
+
+	it("aligns on InsertLeave only when enabled", function()
+		MT.setup()
+		set_buf({ "|a|b|", "|-|-|" }, 1, 1)
+		vim.api.nvim_exec_autocmds("InsertLeave", { buffer = 0 })
+		assert.same({ "|a|b|", "|-|-|" }, get_buf())
+		vim.b.markdown_table_auto_align = true
+		vim.api.nvim_exec_autocmds("InsertLeave", { buffer = 0 })
+		assert.same({ "| a   | b   |", "| --- | --- |" }, get_buf())
+	end)
+end)
+
+describe("navigation with align = false", function()
+	local ragged = { "| a | bb |", "|-|-|", "| x |   |", "| long cell | y |" }
+	local no_align = { align = false }
+
+	it("next_cell moves without touching the text", function()
+		set_buf(ragged, 3, 2)
+		assert.is_true(MT.next_cell(no_align))
+		assert.same(ragged, get_buf())
+		assert.same({ 3, 6 }, cursor()) -- one space into the blank cell
+		assert.is_true(MT.next_cell(no_align))
+		assert.same({ 4, 2 }, cursor())
+	end)
+
+	it("next_cell returns false past the last cell instead of adding a row", function()
+		set_buf(ragged, 4, 14)
+		assert.is_false(MT.next_cell(no_align))
+		assert.same(ragged, get_buf())
+	end)
+
+	it("next_row moves down mid-row, returns false on the last row", function()
+		set_buf(ragged, 1, 6) -- header, in bb
+		assert.is_true(MT.next_row(no_align))
+		assert.same({ 3, 6 }, cursor()) -- first body row, no row inserted
+		assert.is_true(MT.next_row(no_align))
+		assert.same({ 4, 14 }, cursor())
+		assert.is_false(MT.next_row(no_align))
+		assert.same(ragged, get_buf())
+	end)
+
+	it("prev_cell moves without touching the text", function()
+		set_buf(ragged, 4, 14)
+		assert.is_true(MT.prev_cell(no_align))
+		assert.same({ 4, 2 }, cursor())
+		assert.same(ragged, get_buf())
+	end)
+
+	it("doesn't complete a headerless table", function()
+		set_buf({ "| a | b" }, 1, 2)
+		assert.is_false(MT.next_cell(no_align))
+		assert.same({ "| a | b" }, get_buf())
 	end)
 end)

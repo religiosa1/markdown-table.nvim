@@ -4,8 +4,8 @@ Neovim plugin for some actions for editing markdown tables.
 
 It provides actions to:
 
-- Align and normalize a table, keeping `:---:` alignment markers (output matches
-  prettier's, so a formatter run afterwards changes nothing)
+- Align and normalize a table, keeping `:---:` alignment markers (output loosely
+  matches prettier's)
 - Org-table style editing, modelled on Emacs' org-mode: next/previous cell with
   `<Tab>`/`<S-Tab>` and next row with `<CR>` (adding rows, completing a header into
   a table), insert rows,
@@ -16,8 +16,10 @@ It provides actions to:
 - Generate a table stub of provided width/height
 - Convert a table to TSV and back, in place or into a register, for ease of
   pasting tables from a webpage or a DB export, or pasting them into a spreadsheet
+- Convert a box-drawing table (`┌─┬─┐`, as drawn by LLM chats or duckdb) to
+  markdown and back
 
-It only provides actions for the tables editing and TSV import/export, nothing
+It only provides actions for the tables editing and TSV/box import/export, nothing
 else. All actions can be undone.
 
 For the full smorgasbord of various markdown editing actions (including table
@@ -36,7 +38,22 @@ table and puts the cursor into the new row's first cell.
 
 This plugin uses treesitter to get the position of a nearest table in a
 markdown document. The rest of logic is basically splitting/joining by the `|`
-character. There's some limited support for escaped `\|` in cells.
+character.
+
+### Pipes in cells
+
+A `|` in a cell is written as `\|`, inside code spans too: that's how GFM keeps it
+in the cell (and renders it as a plain `|`), and what prettier and treesitter
+expect. Conversions into markdown escape every `|` in a cell, conversions out of
+it unescape them.
+
+One leniency: a bare `|` inside a code span (`` `a|b` ``) doesn't split the cell,
+although GFM would split it there, when splitting would give the row more cells than
+the header has. Any realign escapes it into `` `a\|b` ``, so the table stays the
+same for prettier and renderers. Within the header's cell count it splits as GFM
+does: backticks in two cells (`` | ` | one ` here | ``) would pair up into a span
+too, and merge valid cells. A few renderers (markdown-it,
+older Obsidian) show that backslash inside code.
 
 ### Registers
 
@@ -92,12 +109,36 @@ separator row. `paste.missing_separator` picks what the first line is: `"header"
 (default) makes it the column's header, `"body"` adds a blank header and pastes
 every line into the body.
 
-### TSV
+### TSV and box tables
 
 Copying a table from a webpage, a spreadsheet or a DB client usually gives you
 tab-separated values. `convert_table` turns them into a markdown table in place
 (and a markdown table back into TSV); `yank_converted` puts the conversion into a
 register without touching the buffer.
+
+They take box-drawing tables too, as LLM chats and duckdb draw them:
+
+```
+┌──────┬──────────┐
+│ Char │   Keys   │
+├──────┼──────────┤
+│ ↑ ↓  │ | ^  | v │
+└──────┴──────────┘
+```
+
+becomes
+
+```
+| Char | Keys       |
+| ---- | ---------- |
+| ↑ ↓  | \| ^  \| v |
+```
+
+The first row is the header; borders, rules and lines outside the box (like
+duckdb's row count) are dropped. When rules separate the body rows too, the lines
+between two rules are one row wrapped over several lines, and get joined.
+`direction = "to_box"` draws a markdown table (or TSV) as a box table, keeping the
+column alignment.
 
 The first TSV row becomes the table header, unless the TSV sits inside a table's
 body or right below it: then `convert_table` (with auto direction) turns it into
@@ -105,18 +146,18 @@ body rows only, as rows pasted into that table. Markdown to TSV keeps the header
 drops the separator row (and its alignment). `|` in cells is escaped/unescaped.
 No TSV quoting is supported: cells are split on tabs as is.
 
-Both act on the visual selection, or, without one, on the markdown table under
-the cursor, or the block of lines containing tabs around it.
+Both act on the visual selection, or, without one, on the box table or the block
+of lines containing tabs around the cursor, or the markdown table under it.
 
 `yank_converted` reports how many lines it yanked; `no_notify = true` silences
 it. The message is configurable with `yank.message` (see Configuration).
 
-`skip_header = true` drops the header row when converting to TSV, e.g. to append
-rows to an existing spreadsheet.
+`skip_header = true` drops the header row when converting to TSV or a box table,
+e.g. to append rows to an existing spreadsheet.
 
-Direction is detected from the content (a markdown table if the first line
-starts with `|`, TSV otherwise), or forced with `direction = "to_tsv"` /
-`"to_markdown"`. `yank_converted`'s `to_reg` takes a register name, a list of
+Direction is detected from the content (a markdown table into TSV if the first
+line starts with `|`, a box table or TSV into markdown otherwise), or forced with
+`direction = "to_tsv"` / `"to_markdown"` / `"to_box"`. `yank_converted`'s `to_reg` takes a register name, a list of
 names, or `true` (the default, routed by `'clipboard'`) like `delete_column`'s.
 
 For scripting, `convert_lines(lines, { direction = ..., skip_header = ... })`
@@ -147,6 +188,16 @@ single undo step and realigns the table, keeping the cursor in its cell.
 `insert_row` and `paste_column` take `keep_cursor = true` to leave the cursor in
 its cell instead of moving it into the new row or column, e.g. for a mode that
 keeps inserting around the same cell.
+
+`next_cell`, `prev_cell` and `next_row` take `align = false` to only move the
+cursor, leaving the text as it is: no realign, no added rows, no header
+completion. Where moving would need one of those (past the last cell or row) they
+return false, so the key falls back to its usual action. Pass the auto-align
+toggle to keep a table untouched while it's off:
+
+```lua
+mt.next_cell { align = mt.auto_align_enabled() }
+```
 
 `move_cell` can take a carry table to move one cell instead: pass the same
 (initially empty) table to every move, e.g. `local carry = {}` then
@@ -196,6 +247,26 @@ The table is realigned on each of these actions, and after `paste_column` and
 `delete_column` (`align.on_edit = false` brings back realigning only the edited
 column). Typing in a cell doesn't realign; `align.on_insert_leave = true` does that
 on leaving insert mode, in markdown buffers.
+
+Like conform's autoformat toggle in LazyVim, it's overridden at runtime by
+`vim.g.markdown_table_auto_align`, and that by the buffer-local
+`vim.b.markdown_table_auto_align`; `nil` falls through to the next one.
+`auto_align_enabled(buf)` tells which applies, e.g. for
+[snacks](https://github.com/folke/snacks.nvim) toggles:
+
+```lua
+local mt = require("markdown-table")
+Snacks.toggle({
+  name = "Table auto-align",
+  get = function() return mt.auto_align_enabled() end,
+  set = function(state) vim.g.markdown_table_auto_align = state end,
+}):map("<leader>ut")
+Snacks.toggle({
+  name = "Table auto-align (buffer)",
+  get = function() return mt.auto_align_enabled() end,
+  set = function(state) vim.b.markdown_table_auto_align = state end,
+}):map("<leader>uT")
+```
 
 #### Keymaps
 
@@ -465,7 +536,8 @@ All configuration values are optional and provided here only for the reference
 		-- realign the whole table after paste_column/delete_column;
 		-- false only touches the edited column
 		on_edit = true,
-		-- realign the table under the cursor on InsertLeave, markdown buffers only
+		-- realign the table under the cursor on InsertLeave, markdown buffers only;
+		-- vim.g/vim.b.markdown_table_auto_align override it
 		on_insert_leave = false,
 	},
 	move_row = {
@@ -484,10 +556,12 @@ All configuration values are optional and provided here only for the reference
 	},
 	yank = {
 		-- notification after yank_converted; return nil to skip it.
-		-- info: { count, direction = "to_tsv" | "to_markdown", skip_header }
+		-- info: { count, direction = "to_tsv" | "to_markdown" | "to_box", skip_header }
 		message = function(info)
 			if info.direction == "to_markdown" then
 				return string.format("Yanked %d markdown table lines", info.count)
+			elseif info.direction == "to_box" then
+				return string.format("Yanked %d box table lines", info.count)
 			end
 			local header = info.skip_header and "without" or "with"
 			return string.format("Yanked %d TSV lines %s header", info.count, header)

@@ -11,8 +11,8 @@ local M = {}
 
 ---@class YankInfo what yank_converted put into the register
 ---@field count integer number of yanked lines
----@field direction "to_tsv" | "to_markdown"
----@field skip_header boolean header row was dropped (TSV only)
+---@field direction "to_tsv" | "to_markdown" | "to_box"
+---@field skip_header boolean header row was dropped (TSV and box only)
 
 ---@class YankConfig
 ---@field message? fun(info: YankInfo): string? notification text after a yank; nil skips it
@@ -22,7 +22,7 @@ local M = {}
 
 ---@class AlignConfig
 ---@field on_edit? boolean realign the whole table after column paste/delete; false only touches the edited column
----@field on_insert_leave? boolean realign the table under the cursor on InsertLeave in markdown buffers
+---@field on_insert_leave? boolean realign the table under the cursor on InsertLeave in markdown buffers; overridden by `vim.g`/`vim.b.markdown_table_auto_align`
 
 ---@class MoveRowConfig
 ---@field header? HeaderMoveMode "swap": the header and the first body row trade places; "fixed": the header doesn't move
@@ -76,6 +76,8 @@ M.defaults = {
 		message = function(info)
 			if info.direction == "to_markdown" then
 				return string.format("Yanked %d markdown table lines", info.count)
+			elseif info.direction == "to_box" then
+				return string.format("Yanked %d box table lines", info.count)
 			end
 			local header = info.skip_header and "without" or "with"
 			return string.format("Yanked %d TSV lines %s header", info.count, header)

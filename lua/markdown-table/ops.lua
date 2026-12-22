@@ -25,8 +25,9 @@ local deltas = { up = { -1, 0 }, down = { 1, 0 }, left = { 0, -1 }, right = { 0,
 ---Next cell, appending a blank row past the last one (org's TAB)
 ---@param model TableModel
 ---@param cur TableCursor
----@return TableCursor
-function M.next_cell(model, cur)
+---@param no_grow? boolean nil past the last cell instead of appending a row
+---@return TableCursor?
+function M.next_cell(model, cur, no_grow)
 	local row, col = cur.row, cur.col
 	if row == 0 then -- separator: carry on as from the end of the header
 		row, col = 1, model.ncols
@@ -35,6 +36,9 @@ function M.next_cell(model, cur)
 		return cell(row, col + 1)
 	end
 	if row == #model.rows then
+		if no_grow then
+			return nil
+		end
 		table.insert(model.rows, Model.blank_row(model.ncols))
 	end
 	return cell(row + 1, 1)
@@ -45,9 +49,13 @@ end
 ---it's a new first body row.
 ---@param model TableModel
 ---@param cur TableCursor
----@return TableCursor
-function M.next_row(model, cur)
+---@param no_grow? boolean never add a row: nil past the last one, the next row from the header
+---@return TableCursor?
+function M.next_row(model, cur, no_grow)
 	local target = cur.row == 0 and 2 or cur.row + 1
+	if no_grow then
+		return target <= #model.rows and cell(target, cur.col) or nil
+	end
 	if cur.row == 1 or target > #model.rows then
 		table.insert(model.rows, target, Model.blank_row(model.ncols))
 	end
