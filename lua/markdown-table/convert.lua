@@ -2,10 +2,12 @@ local TableParser = require("markdown-table.parser")
 local Model = require("markdown-table.model")
 local Tsv = require("markdown-table.tsv")
 local Box = require("markdown-table.box")
+local Delimited = require("markdown-table.delimited")
 
 local M = {}
 
 ---@alias TableFormat "markdown" | "tsv" | "box"
+---@alias Separator "tsv" | "csv" | "whitespace" | integer an integer is "that many spaces or more, or a tab"
 ---@alias ConvertDirection "auto" | "to_tsv" | "to_markdown" | "to_box"
 
 --- Format of the first non-blank line: a markdown table row, a box table line, else TSV
@@ -59,30 +61,39 @@ end
 
 --- A table in any format, with cells as raw text (no markdown escapes)
 --- @param lines string[]
---- @param format TableFormat
+--- @param format TableFormat | Separator
 --- @return TableModel
 local function read(lines, format)
 	if format == "markdown" then
 		return read_markdown(lines)
 	elseif format == "box" then
 		return Model.from_rows(Box.read(lines))
+	elseif format == "tsv" then
+		return Model.from_rows(Tsv.read(lines))
+	elseif format == "csv" then
+		return Model.from_rows(Delimited.read_csv(lines))
+	elseif format == "whitespace" then
+		return Model.from_rows(Delimited.read_whitespace(lines, 1))
+	elseif type(format) == "number" and format >= 1 then
+		return Model.from_rows(Delimited.read_whitespace(lines, format))
 	end
-	return Model.from_rows(Tsv.read(lines))
+	error("markdown-table: invalid separator " .. vim.inspect(format))
 end
 
 --- @param tbl TableModel cells as raw text
 --- @param skip_header? boolean every row is a body row; no header or separator is emitted
+--- @param blank_header? boolean every row is a body row, under a blank header
 --- @return string[]
-local function render_markdown(tbl, skip_header)
+local function render_markdown(tbl, skip_header, blank_header)
+	if #tbl.rows == 0 then
+		return {}
+	end
 	local rows = {}
-	if skip_header then
-		rows[1] = {} -- blank header, dropped after rendering
+	if skip_header or blank_header then
+		rows[1] = {} -- with skip_header, dropped after rendering
 	end
 	for _, row in ipairs(tbl.rows) do
 		rows[#rows + 1] = vim.tbl_map(TableParser.escape_pipes, row)
-	end
-	if #rows == (skip_header and 1 or 0) then
-		return {}
 	end
 	local model = Model.from_rows(rows, tbl.indent)
 	model.align = tbl.align
@@ -115,6 +126,43 @@ function M.convert(lines, opts)
 		return Box.render(tbl, opts.skip_header)
 	end
 	return render_markdown(tbl, opts.skip_header)
+end
+
+--- Like org-table-convert-region, except that one tab is enough for TSV: its short
+--- rows may have none.
+--- NOTE: known gap: a tab inside a quoted CSV field makes it TSV too; `separator = "csv"`
+--- reads such text right.
+--- @param lines string[]
+--- @return Separator
+local function detect_separator(lines)
+	local all_commas = true
+	for _, line in ipairs(lines) do
+		if line:find("\t", 1, true) then
+			return "tsv"
+		end
+		if vim.trim(line) ~= "" and not line:find(",", 1, true) then
+			all_commas = false
+		end
+	end
+	return all_commas and "csv" or "whitespace"
+end
+
+---@class ImportOpts
+---@field separator? Separator read the lines as this, box tables included. Detected by default
+---@field box? boolean recognize box tables, default from the `convert.box` option
+---@field skip_header? boolean emit body rows only, default true right below a markdown table
+---@field blank_header? boolean the text has no header: put every row into the body, under a blank one
+
+--- Convert text (a box table, TSV, CSV or whitespace-separated columns) to a markdown table
+--- @param lines string[]
+--- @param opts ImportOpts
+--- @return string[] # empty when the lines have no rows
+function M.import(lines, opts)
+	local format = opts.separator
+	if not format then
+		format = opts.box and M.detect_format(lines) == "box" and "box" or detect_separator(lines)
+	end
+	return render_markdown(read(lines, format), opts.skip_header, opts.blank_header)
 end
 
 return M

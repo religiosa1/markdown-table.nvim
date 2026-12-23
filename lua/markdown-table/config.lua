@@ -17,6 +17,9 @@ local M = {}
 ---@class YankConfig
 ---@field message? fun(info: YankInfo): string? notification text after a yank; nil skips it
 
+---@class ConvertConfig
+---@field box? boolean create_or_convert and convert_under_cursor recognize box-drawing tables; false splits them like any other text
+
 ---@class PasteConfig
 ---@field missing_separator? MissingSeparatorMode pasted content without a header separator: first line is the "header", or it's all "body"
 
@@ -38,6 +41,7 @@ local M = {}
 ---@field new_table? CreateTableConfig
 ---@field new_column? CreateColumnConfig
 ---@field paste? PasteConfig
+---@field convert? ConvertConfig
 ---@field yank? YankConfig
 ---@field align? AlignConfig
 ---@field move_row? MoveRowConfig
@@ -57,6 +61,9 @@ M.defaults = {
 	},
 	paste = {
 		missing_separator = "header",
+	},
+	convert = {
+		box = true,
 	},
 	align = {
 		on_edit = true,

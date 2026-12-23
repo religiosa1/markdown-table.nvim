@@ -1,3 +1,5 @@
+local Delimited = require("markdown-table.delimited")
+
 local M = {}
 
 --- Rows of raw cell text from TSV lines; blank lines are skipped.
@@ -5,13 +7,9 @@ local M = {}
 --- @param lines string[]
 --- @return string[][]
 function M.read(lines)
-	local rows = {}
-	for _, line in ipairs(lines) do
-		if vim.trim(line) ~= "" then
-			rows[#rows + 1] = vim.split(line, "\t", { plain = true })
-		end
-	end
-	return rows
+	return Delimited.read_rows(lines, function(line)
+		return vim.split(line, "\t", { plain = true })
+	end)
 end
 
 --- TSV lines from rows of raw cell text

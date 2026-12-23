@@ -146,29 +146,59 @@ end
 ---@field to_reg? RegisterParam register(s) to put the result into, default `true` (route by 'clipboard')
 ---@field no_notify? boolean skip the yank notification (see `yank.message` config)
 
----Line range to convert: the visual selection, else the box table or the block of
----tab-containing lines around the cursor, else the markdown table under it.
----@return integer?, integer? 1-based start and end lines (inclusive)
-local function get_convert_range()
+---@param line string
+---@return boolean
+local function is_tsv(line)
+	return not TableParser.is_table_row(line) and line:find("\t", 1, true) ~= nil
+end
+
+---Rows converted right below a table line are more rows for that table
+---@param first integer 1-based first line to convert
+---@return boolean
+local function continues_table(first)
+	return first > 1 and TableParser.is_table_row(vim.fn.getline(first - 1))
+end
+
+---@return integer? first 1-based, nil without a visual selection
+---@return integer? last 1-based, inclusive
+local function selected_range()
 	local cursors = EditTable.get_start_stop_cursors_pos()
-	local cur = cursors.current[2]
-	if cursors.other_end then
-		local other = cursors.other_end[2]
-		return math.min(cur, other), math.max(cur, other)
+	if not cursors.other_end then
+		return nil
 	end
-	-- checked before the table: treesitter counts pipe-less lines right after a table
-	-- (GFM continuation) as its rows, so TSV pasted there would convert the whole table
-	local function is_tsv(line)
-		return not TableParser.is_table_row(line) and line:find("\t", 1, true) ~= nil
-	end
-	local Box = require("markdown-table.box")
-	for _, is_block_line in ipairs({ Box.is_box_line, is_tsv }) do
+	local cur, other = cursors.current[2], cursors.other_end[2]
+	return math.min(cur, other), math.max(cur, other)
+end
+
+---Block of lines around the cursor accepted by the first predicate that accepts its line
+---@param predicates (fun(line: string): boolean)[]
+---@return integer? first 1-based
+---@return integer? last 1-based, inclusive
+local function block_at_cursor(predicates)
+	local cur = vim.fn.line(".")
+	for _, is_block_line in ipairs(predicates) do
 		if is_block_line(vim.fn.getline(cur)) then
 			return EditTable.grow_range(cur, cur, is_block_line)
 		end
 	end
+	return nil
+end
 
-	local table_pos = EditTable.find_closest_markdown_table({ pos = cursors.current, search_mode = "exact" })
+---Line range to convert: the visual selection, else the box table or the block of
+---tab-containing lines around the cursor, else the markdown table under it.
+---@return integer?, integer? 1-based start and end lines (inclusive)
+local function get_convert_range()
+	local first, last = selected_range()
+	if not first then
+		-- checked before the table: treesitter counts pipe-less lines right after a table
+		-- (GFM continuation) as its rows, so TSV pasted there would convert the whole table
+		first, last = block_at_cursor({ require("markdown-table.box").is_box_line, is_tsv })
+	end
+	if first then
+		return first, last
+	end
+
+	local table_pos = EditTable.find_closest_markdown_table({ pos = vim.fn.getpos("."), search_mode = "exact" })
 	if table_pos then
 		return table_pos.line_start, table_pos.line_end
 	end
@@ -206,16 +236,100 @@ function M.convert_table(args)
 	end
 	args = args or {}
 	local Convert = require("markdown-table.convert")
-	-- TSV pasted into a table's body or right below it is more rows for that table
 	if
 		(args.direction == nil or args.direction == "auto")
-		and first > 1
 		and Convert.resolve_direction(lines) == "to_markdown"
-		and TableParser.is_table_row(vim.fn.getline(first - 1))
+		and continues_table(first)
 	then
 		args = vim.tbl_extend("force", args, { skip_header = true })
 	end
 	vim.api.nvim_buf_set_lines(0, first - 1, last, false, M.convert_lines(lines, args))
+end
+
+---@param opts? ImportOpts
+---@return ImportOpts
+local function resolve_import_opts(opts)
+	opts = vim.tbl_extend("force", { box = require("markdown-table.config").options.convert.box }, opts or {})
+	if not opts.separator and vim.v.count > 0 then
+		opts.separator = vim.v.count
+	end
+	if opts.separator then
+		opts.box = false
+	end
+	return opts
+end
+
+---Convert text lines to a markdown table in place
+---@param first integer 1-based
+---@param last integer 1-based, inclusive
+---@param opts ImportOpts
+---@return boolean # false when there was nothing to convert
+local function import_range(first, last, opts)
+	-- a selection starting on the blank line below a table is a new table, not more of its rows
+	while first < last and vim.trim(vim.fn.getline(first)) == "" do
+		first = first + 1
+	end
+	local lines = vim.api.nvim_buf_get_lines(0, first - 1, last, false)
+	local Convert = require("markdown-table.convert")
+	-- TODO: decide whether an explicit separator (or a count) should skip this check, as it
+	-- forces the format for everything else; now text starting with `|` is refused anyway
+	if Convert.detect_format(lines) == "markdown" then
+		vim.notify("Already a markdown table", vim.log.levels.WARN)
+		return false
+	end
+	if opts.skip_header == nil then
+		opts.skip_header = continues_table(first)
+	end
+	local converted = Convert.import(lines, opts)
+	if #converted == 0 then
+		vim.notify("Nothing to convert to a table", vim.log.levels.WARN)
+		return false
+	end
+	vim.api.nvim_buf_set_lines(0, first - 1, last, false, converted)
+	return true
+end
+
+---Lines to import around the cursor: neighbouring box lines, else everything up to a
+---blank line or another table
+---@param opts ImportOpts
+---@return integer? first 1-based
+---@return integer? last 1-based, inclusive
+local function import_block_range(opts)
+	local Box = require("markdown-table.box")
+	local function is_box(line)
+		return opts.box == true and Box.is_box_line(line)
+	end
+	local function is_text(line)
+		return vim.trim(line) ~= "" and not TableParser.is_table_row(line) and not is_box(line)
+	end
+	return block_at_cursor({ is_box, is_text })
+end
+
+---Convert the block of text around the cursor to a markdown table, e.g. right after
+---pasting it, or the selected lines. Reads a box table, TSV, CSV or whitespace-separated
+---columns. A count N splits on N or more spaces.
+---@param opts? ImportOpts
+---@return boolean # false when there was nothing to convert
+function M.convert_under_cursor(opts)
+	opts = resolve_import_opts(opts)
+	local first, last = selected_range()
+	if not first then
+		first, last = import_block_range(opts)
+	end
+	exit_visual()
+	local cur = vim.fn.line(".")
+	return import_range(first or cur, last or cur, opts)
+end
+
+---Convert the selected lines like convert_under_cursor, or, without a selection, prompt
+---for a size and create a table (org's `C-c |` / Doom's `\bc`)
+---@param opts? ImportOpts
+function M.create_or_convert(opts)
+	if EditTable.is_visual_mode() then
+		M.convert_under_cursor(opts)
+	else
+		M.create_table()
+	end
 end
 
 ---Yank the converted (markdown <-> TSV) table under the cursor/selection into a register
