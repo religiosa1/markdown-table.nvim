@@ -1,5 +1,5 @@
 *markdown-table.txt*
-                         For Neovim >= 0.10.0    Last change: 2026 December 22
+                         For Neovim >= 0.10.0    Last change: 2026 December 23
 
 ==============================================================================
 Table of Contents                           *markdown-table-table-of-contents*
@@ -29,6 +29,8 @@ It provides actions to:
 - Generate a table stub of provided width/height
 - Convert a table to TSV and back, in place or into a register, for ease of
     pasting tables from a webpage or a DB export, or pasting them into a spreadsheet
+- Create a table or convert the selected text (TSV, CSV, whitespace-separated or a
+    box table) with one key, like Emacs’ `org-table-create-or-convert-from-region`
 - Convert a box-drawing table (`┌─┬─┐`, as drawn by LLM chats or duckdb) to
     markdown and back
 
@@ -186,6 +188,42 @@ with `direction = "to_tsv"` / `"to_markdown"` / `"to_box"`.
 
 For scripting, `convert_lines(lines, { direction = ..., skip_header = ... })`
 returns the converted lines.
+
+
+CREATE OR CONVERT ~
+
+`create_or_convert()` follows org’s `C-c |` (`\bc` in Doom Emacs): with a
+visual selection it converts the selected lines to a markdown table, without
+one it prompts for a size and creates a table. `convert_under_cursor()`
+converts the block around the cursor, so you can paste something and convert it
+without selecting; with a selection it’s the same as `create_or_convert()`.
+
+>lua
+    local mt = require("markdown-table")
+    vim.keymap.set({ "n", "x" }, "<localleader>bc", mt.create_or_convert, { desc = "Create or convert table" })
+    vim.keymap.set({ "n", "x" }, "<localleader>bj", mt.convert_under_cursor, { desc = "Convert table under cursor" })
+<
+
+The format is detected in this order:
+
+1. a markdown table: left as it is, with a warning
+2. a box table, unless `convert.box = false`
+3. TSV, if any line has a tab
+4. CSV, if every line has a comma. Quoted fields (`"x, y"`, `"say ""hi"""`) are
+supported, line breaks inside them aren’t
+5. otherwise, columns separated by whitespace. That includes prose, which becomes a
+column per word
+
+`separator = "tsv"`, `"csv"`, `"whitespace"` or a number forces one. A number N
+splits on N or more spaces, and so does a count: `2\bc` on a selection suits
+`kubectl` or `docker` output, with single spaces inside its cells.
+
+The block around the cursor is the neighbouring box lines, else everything up
+to a blank line or a markdown table. Rows right below a markdown table become
+its body rows.
+
+The first line becomes the header. For text without one, `blank_header = true`
+puts every line into the body, under a blank header.
 
 
 ORG-TABLE STYLE EDITING ~
@@ -582,6 +620,11 @@ All configuration values are optional and provided here only for the reference
         -- "header" (first line is the header) or
         -- "body" (blank header, all lines go into the body)
             missing_separator = "header",
+        },
+        convert = {
+            -- create_or_convert and convert_under_cursor recognize box-drawing tables;
+            -- false splits them like any other text
+            box = true,
         },
         align = {
             -- realign the whole table after paste_column/delete_column;
