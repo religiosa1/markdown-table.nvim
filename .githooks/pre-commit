@@ -1,0 +1,12 @@
+#!/bin/sh
+# Keeps vimdoc in the same commit as the README change it is generated from.
+# Enable with `make hooks`.
+set -e
+git diff --cached --quiet -- README.md && exit 0
+if ! git diff --quiet -- README.md; then
+	echo "README.md is partially staged: vimdoc would not match the commit" >&2
+	exit 1
+fi
+# Git exports these to hooks; they would misdirect the panvimdoc clone.
+env -u GIT_DIR -u GIT_INDEX_FILE make docs
+git add doc/markdown-table.txt

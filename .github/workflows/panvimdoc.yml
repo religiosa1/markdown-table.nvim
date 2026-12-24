@@ -1,14 +1,25 @@
 name: panvimdoc
-# Generates vimdoc out of readme on push to master.
-# To run locally, use `make docs` (needs pandoc).
+# Checks that the committed vimdoc matches the readme.
+# To regenerate, use `make docs` (needs pandoc), or `make hooks` to do it on commit.
 on:
   push:
     branches: [master, main]
-    paths: [README.md, .github/workflows/panvimdoc.yml]
+    paths:
+      - README.md
+      - doc/markdown-table.txt
+      - Makefile
+      - .github/workflows/panvimdoc.yml
+  pull_request:
+    branches: [master, main]
+    paths:
+      - README.md
+      - doc/markdown-table.txt
+      - Makefile
+      - .github/workflows/panvimdoc.yml
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   docs:
@@ -16,20 +27,19 @@ jobs:
     name: README.md -> doc/markdown-table.txt
     steps:
       # env.ACT is set by `act`; skip so a local run works on the bind-mounted
-      # tree (no checkout wiping WIP) and does not try to push.
+      # tree (no checkout wiping WIP).
       - uses: actions/checkout@v4
         if: ${{ !env.ACT }}
-      - name: Ensure doc dir exists
-        run: mkdir -p doc
+      # Keep version and args in sync with the Makefile.
       - name: panvimdoc
-        uses: kdheepak/panvimdoc@main
+        uses: kdheepak/panvimdoc@v6.2.0
         with:
           vimdoc: markdown-table
           version: "Neovim >= 0.10.0"
-      - name: Commit generated docs
-        if: ${{ !env.ACT }}
-        uses: stefanzweifel/git-auto-commit-action@v5
-        with:
-          commit_message: "docs: auto-generate vimdoc"
-          branch: ${{ github.ref_name }}
-          file_pattern: doc/*.txt
+          nodate: "true"
+      - name: Check vimdoc is up to date
+        run: |
+          git diff --exit-code -- doc/markdown-table.txt || {
+            echo "::error::vimdoc is stale, run 'make docs' and commit the result"
+            exit 1
+          }
