@@ -218,7 +218,7 @@ single undo step and realigns the table, keeping the cursor in its cell.
 | `move_row("up" \| "down")`         | `M-up` / `M-down`       | Swap the row with its neighbour                                  |
 | `move_column("left" \| "right")`   | `M-left` / `M-right`    | Swap the column with its neighbour, alignment marker included    |
 | `move_cell("up" \| "down" \| ...)` | `S-arrows`              | Swap the cell with its neighbour, across the separator too       |
-| `blank_cell()`                     | `org-table-blank-field` | Empty the cell, or every cell of a visual selection              |
+| `blank_cell({ insert })`           | `org-table-blank-field` | Empty the cell or the selected cells; `insert` enters insert     |
 | `sort({ method, reverse })`        | `org-table-sort-lines`  | Sort body rows by the cursor column; the selected rows in visual |
 | `in_table({ headerless })`         |                         | Whether the cursor is in a table; changes nothing                |
 
@@ -245,11 +245,15 @@ left the carried cell in between, the carry restarts from the cursor's cell.
 `cursor_cell()` returns the cell under the cursor in table coordinates, which
 stay valid across realignment.
 
-On a table's last row, `next_row` returns false with the cursor before the
-first pipe or past the last one, so `<CR>` there falls back to a plain newline
-and leaves the table, like org's RET. `next_cell` and `insert_row` still add a
-row there. `in_table({ next_row = true })` returns false there too, for
-mappings that check it first.
+With the cursor before a row's first pipe or past its last one, `next_row`
+returns false, so `<CR>` there falls back to a plain newline, like org's RET: it
+leaves the table on the last row and splits it on any other. `next_cell` and
+`insert_row` still act there. `in_table({ next_row = true })` returns false there
+too, for mappings that check it first. Past a separator with no rows below it,
+`next_row` still adds the first one.
+
+`blank_cell` returns false on the separator row, and so does
+`in_table({ cell = true })`, for checking before it.
 
 `next_cell` and `next_row` also complete a table: on a header with no separator yet
 (`| Col A | Col B`) or on a partial separator (`|-`) it adds the separator and a
@@ -324,6 +328,8 @@ end
 vim.keymap.set({ "n", "i" }, "<Tab>", with_fallback(mt.next_cell, "<Tab>"))
 vim.keymap.set({ "n", "i" }, "<S-Tab>", with_fallback(mt.prev_cell, "<S-Tab>"))
 vim.keymap.set("i", "<CR>", with_fallback(mt.next_row, "<CR>"))
+-- blank the cell and type a new value, like Doom's RET
+vim.keymap.set("n", "<CR>", with_fallback(function() return mt.blank_cell { insert = true } end, "<CR>"))
 vim.keymap.set("n", "o", with_fallback(function() return mt.insert_row { insert = true } end, "o"))
 vim.keymap.set("n", "O", with_fallback(function()
   return mt.insert_row { position = "before", insert = true }
@@ -362,6 +368,7 @@ local map_multistep = require("mini.keymap").map_multistep
 map_multistep({ "n", "i" }, "<Tab>", { "pmenu_next", table_step(mt.next_cell, { headerless = true }) })
 map_multistep({ "n", "i" }, "<S-Tab>", { "pmenu_prev", table_step(mt.prev_cell) })
 map_multistep("i", "<CR>", { "pmenu_accept", table_step(mt.next_row, { headerless = true, next_row = true }) })
+map_multistep("n", "<CR>", { table_step(function() mt.blank_cell { insert = true } end, { cell = true }) })
 ```
 
 ## Installation

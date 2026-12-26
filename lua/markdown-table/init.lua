@@ -393,19 +393,22 @@ local function navigate(op, args, allow_headerless)
 	end, allow_headerless and not move_only, move_only)
 end
 
----Whether next_row should leave the table here, like org's RET: on a complete table's
----last body line, before its first pipe or past its last one. A header with no separator
----yet doesn't count, so next_row still completes it.
+---Whether next_row should leave the table here, like org's RET: before a row's first pipe
+---or past its last one. A header with no separator, or a separator with no rows below it,
+---doesn't count, so next_row still completes the table.
 ---@return boolean
 local function at_table_exit()
 	local lnum, col = unpack(vim.api.nvim_win_get_cursor(0))
 	local first, last = EditTable.table_range_at(lnum)
-	if not first or lnum ~= last then
+	if not first or not last then
 		return false
 	end
 	local model = require("markdown-table.model").parse(vim.api.nvim_buf_get_lines(0, first - 1, last, false))
+	if not model or not model.has_separator then
+		return false
+	end
 	-- #rows == 1: the last line is the separator, where next_row adds the first body row
-	if not model or not model.has_separator or #model.rows == 1 then
+	if #model.rows == 1 and lnum == last then
 		return false
 	end
 	local line = vim.api.nvim_get_current_line()
@@ -420,6 +423,7 @@ end
 ---@field headerless? boolean also true on `|` lines with no separator row, which only
 ---next_cell acts on (completing them into a table)
 ---@field next_row? boolean false where next_row would leave the table instead of acting
+---@field cell? boolean false on the separator row, where blank_cell has nothing to blank
 
 ---Whether the cursor is in a table outside a code or HTML block. Changes nothing, so
 ---it's safe in expression mappings, e.g. as a mini.keymap step condition.
@@ -437,7 +441,10 @@ function M.in_table(args)
 		return true
 	end
 	local model = require("markdown-table.model").parse(vim.api.nvim_buf_get_lines(0, first - 1, last, false))
-	return model ~= nil and model.has_separator
+	if not model or not model.has_separator then
+		return false
+	end
+	return not (args and args.cell) or M.cursor_cell().row ~= 0
 end
 
 ---Normalize and align the table under the cursor (org's `C-c C-c` / Doom's `\ba`).
@@ -460,8 +467,8 @@ end
 
 ---Align and go to the same column in the next row, adding a blank row past the end or
 ---below the header. Completes a header with no separator into a table, like next_cell.
----Before the first pipe or past the last one on the table's last line it does nothing,
----so `<CR>` there can fall back to a plain newline and leave the table, like org's RET.
+---Before a row's first pipe or past its last one it does nothing, so `<CR>` there can
+---fall back to a plain newline, leaving or splitting the table, like org's RET.
 ---@param args? TableNavArgs
 ---@return boolean
 function M.next_row(args)
@@ -545,14 +552,18 @@ function M.move_cell(direction, carry)
 	end)
 end
 
+---@class BlankCellArgs
+---@field insert? boolean start insert mode in the blanked cell, e.g. for a normal mode `<CR>`
+
 ---Empty the cell under the cursor, or every cell in the visual selection (org's
----blank-field). Nothing goes to a register.
+---blank-field). Nothing goes to a register. Returns false on the separator row.
+---@param args? BlankCellArgs
 ---@return boolean
-function M.blank_cell()
+function M.blank_cell(args)
 	local cursors = EditTable.get_start_stop_cursors_pos()
 	local linewise = vim.fn.mode() == "V"
 	exit_visual()
-	return on_table_at_cursor(function(model, cur, locate)
+	local acted = on_table_at_cursor(function(model, cur, locate)
 		local other_end = cursors.other_end and locate(cursors.other_end[2], cursors.other_end[3] - 1)
 		if other_end and linewise then
 			cur.col = 1
@@ -560,6 +571,10 @@ function M.blank_cell()
 		end
 		return Ops.blank_cells(model, cur, other_end)
 	end)
+	if acted and args and args.insert then
+		vim.cmd.startinsert()
+	end
+	return acted
 end
 
 ---One-key sort method prompt, like org's: the method's key, uppercase to reverse

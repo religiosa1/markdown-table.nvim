@@ -181,16 +181,25 @@ describe("next_row", function()
 		assert.same(indented, get_buf())
 	end)
 
-	it("still acts past the last pipe of the separator or a middle row", function()
+	it("returns false past the last pipe of any other row too", function()
 		vim.wo.virtualedit = "onemore"
-		set_buf(tbl, 2, #tbl[2])
+		for row = 1, 3 do
+			set_buf(tbl, row, #tbl[row])
+			assert.is_false(MT.next_row())
+			assert.is_false(MT.in_table({ next_row = true }))
+			assert.same(tbl, get_buf())
+		end
+		vim.wo.virtualedit = ""
+	end)
+
+	it("adds the first body row past the last pipe of a separator with none", function()
+		vim.wo.virtualedit = "onemore"
+		set_buf({ tbl[1], tbl[2] }, 2, #tbl[2])
 		assert.is_true(MT.in_table({ next_row = true }))
 		assert.is_true(MT.next_row())
-		assert.same({ 3, 8 }, cursor())
-		set_buf(tbl, 3, #tbl[3])
-		assert.is_true(MT.next_row())
-		assert.same(4, cursor()[1])
 		vim.wo.virtualedit = ""
+		assert.same(3, #get_buf())
+		assert.same(3, cursor()[1])
 	end)
 
 	it("acts in normal mode with the cursor on the leading pipe", function()
@@ -351,6 +360,28 @@ describe("move_column / move_cell / blank_cell", function()
 		vim.cmd("normal! \22j6l") -- blockwise from x to w
 		assert.is_true(MT.blank_cell())
 		assert.same({ "|     |     |", "|     |     |" }, { get_buf()[3], get_buf()[4] })
+	end)
+
+	it("returns false on the separator, as does in_table({ cell = true })", function()
+		set_buf(tbl, 2, 3)
+		assert.is_false(MT.blank_cell({ insert = true }))
+		assert.is_false(MT.in_table({ cell = true }))
+		assert.is_true(MT.in_table())
+		assert.same(tbl, get_buf())
+		set_buf(tbl, 3, 2)
+		assert.is_true(MT.in_table({ cell = true }))
+		set_buf({ "text" }, 1, 0)
+		assert.is_false(MT.in_table({ cell = true }))
+	end)
+
+	it("starts insert mode in the blanked cell with insert = true", function()
+		vim.keymap.set("n", "<CR>", function()
+			MT.blank_cell({ insert = true })
+		end)
+		set_buf(tbl, 3, 6)
+		vim.api.nvim_feedkeys(vim.keycode("<CR>new<Esc>"), "mx", false)
+		vim.keymap.del("n", "<CR>")
+		assert.same("| x   | new    |", get_buf()[3])
 	end)
 end)
 

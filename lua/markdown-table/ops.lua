@@ -197,17 +197,20 @@ end
 ---@param model TableModel
 ---@param cur TableCursor
 ---@param other_end? TableCursor
----@return TableCursor
+---@return TableCursor? # nil when there's only the separator to blank
 function M.blank_cells(model, cur, other_end)
 	other_end = other_end or cur
 	local row_from = math.max(1, math.min(cur.row, other_end.row))
 	local row_to = math.max(cur.row, other_end.row)
+	if row_to == 0 then
+		return nil
+	end
 	for r = row_from, row_to do
 		for c = math.min(cur.col, other_end.col), math.max(cur.col, other_end.col) do
 			model.rows[r][c] = ""
 		end
 	end
-	return cell(cur.row, cur.col)
+	return cell(math.max(1, cur.row), cur.col)
 end
 
 ---@class SortArgs
