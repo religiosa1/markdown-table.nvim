@@ -647,6 +647,41 @@ function M.sort(args)
 	end)
 end
 
+---Visually select the cell or the table under the cursor, for `x` and `o` mappings.
+---Around a cell includes its padding and right pipe, around a table the blank lines below.
+---@param kind TextobjectKind
+---@param ai_type TextobjectType
+---@return boolean # false when not in a table, or for a cell, on the separator row
+function M.select_textobject(kind, ai_type)
+	local Textobject = require("markdown-table.textobject")
+	local region = Textobject[kind](ai_type)
+	if not region then
+		return false
+	end
+	Textobject.select(region)
+	return true
+end
+
+---Same textobjects as a mini.ai spec:
+---`custom_textobjects = { e = require("markdown-table").mini_ai_spec("cell") }`
+---@param kind TextobjectKind
+---@return fun(ai_type: TextobjectType, id: string, opts: table): table
+function M.mini_ai_spec(kind)
+	return function(ai_type, _, opts)
+		local Textobject = require("markdown-table.textobject")
+		local method = opts and opts.search_method
+		if kind == "cell" and (method == "next" or method == "prev") then
+			return Textobject.other_cells(ai_type)
+		end
+		local region = Textobject[kind](ai_type)
+		if kind == "cell" and region then
+			-- not a list to search: with the cursor on the padding, mini.ai would take the next cell
+			return region
+		end
+		return { region }
+	end
+end
+
 ---Whether the table is realigned on leaving insert mode in a buffer:
 ---`vim.b.markdown_table_auto_align`, else `vim.g.markdown_table_auto_align`, else
 ---the `align.on_insert_leave` option

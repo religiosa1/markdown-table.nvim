@@ -10,6 +10,7 @@ It provides actions to:
   `<Tab>`/`<S-Tab>` and next row with `<CR>` (adding rows, completing a header into
   a table), insert rows,
   move rows, columns and cells around, blank cells, sort by a column
+- Select a cell or the whole table as a textobject, natively or through mini.ai
 - Delete columns, optionally cutting them into a register
 - Paste columns from a register (auto-expanded to the target table's size)
 - Add blank columns
@@ -369,6 +370,39 @@ map_multistep({ "n", "i" }, "<Tab>", { "pmenu_next", table_step(mt.next_cell, { 
 map_multistep({ "n", "i" }, "<S-Tab>", { "pmenu_prev", table_step(mt.prev_cell) })
 map_multistep("i", "<CR>", { "pmenu_accept", table_step(mt.next_row, { headerless = true, next_row = true }) })
 map_multistep("n", "<CR>", { table_step(function() mt.blank_cell { insert = true } end, { cell = true }) })
+```
+
+#### Textobjects
+
+`select_textobject(kind, ai_type)` selects the `"cell"` or the `"table"` under the
+cursor, following [evil-org](https://github.com/Somelauw/evil-org-mode)'s `ae`/`ie`
+and `ar`/`ir`:
+
+| Kind      | `"a"`                                   | `"i"`           |
+| --------- | --------------------------------------- | --------------- |
+| `"cell"`  | Cell with its padding and right pipe    | Trimmed content |
+| `"table"` | Whole table and the blank lines below   | Whole table     |
+
+It returns false outside a table, and for a cell on the separator row.
+
+```lua
+for lhs, kind in pairs { e = "cell", r = "table" } do
+  for _, ai_type in ipairs { "a", "i" } do
+    vim.keymap.set({ "x", "o" }, ai_type .. lhs, function()
+      require("markdown-table").select_textobject(kind, ai_type)
+    end)
+  end
+end
+```
+
+Or with [mini.ai](https://github.com/nvim-mini/mini.ai), which also gives you the next
+and the last cell (`cine`, `cile`):
+
+```lua
+local mt = require("markdown-table")
+require("mini.ai").setup {
+  custom_textobjects = { e = mt.mini_ai_spec("cell"), r = mt.mini_ai_spec("table") },
+}
 ```
 
 ## Installation
