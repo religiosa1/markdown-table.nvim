@@ -13,6 +13,15 @@ Table of Contents                           *markdown-table-table-of-contents*
 ==============================================================================
 1. Markdown Table                              *markdown-table-markdown-table*
 
+
+  [!IMPORTANT] This plugin is now a part of mdorg.nvim
+  <https://github.com/religiosa1/mdorg.nvim>, which provides an org-mode like
+  editing experience for markdown: tables, headings, lists and links. This
+  repository is archived, all further development happens there.
+  You can still use only this part of it: install `religiosa1/mdorg.nvim` and
+  replace `require("markdown-table")` with `require("mdorg.table")`, see its docs
+  <https://github.com/religiosa1/mdorg.nvim/blob/master/docs/table.md>. It
+  requires Neovim 0.13+.
 Neovim plugin for some actions for editing markdown tables.
 
 It provides actions to:
